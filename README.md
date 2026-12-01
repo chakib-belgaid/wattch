@@ -1,156 +1,48 @@
-# Wattch Core
+# Wattch
 
-Wattch Core is the protocol-first measurement spine for Wattch.
+**Trace-first energy measurement for software and AI workloads.**
 
-It provides the foundation for privileged energy acquisition daemons, unprivileged clients, deterministic test daemons, and future higher-level tools such as pyJoules and JouleHunter adapters.
+Wattch reads hardware energy counters (RAPL today) through a small privileged daemon, streams raw, timestamped samples over a strict local protocol, and lets unprivileged tools — a CLI, a Python client, a profiler, energy tests — turn those traces into answers.
 
-## Identity
-
-Wattch is a trace-first benchmark platform for reproducible energy and system-telemetry evaluation of software and AI workloads.
-
-The core question is not only:
+The question it is built around is not only:
 
 ```text
 How much energy did this program consume?
 ```
 
-The stronger question is:
+but:
 
 ```text
 What did this software version cause the system to do?
 ```
 
-That includes direct energy, runtime, wakeups, C-state behavior, scheduling effects, idle recovery, and eventually AI-specific spans such as requests, tokens, tool calls, and agent steps.
+That covers direct energy and runtime, and over time wakeups, C-state behaviour, scheduling effects, idle recovery, and AI-specific spans such as requests, tokens, tool calls and agent steps.
 
-## Current phase
+> **Status: v0.1, early.** The protocol, the RAPL (powercap) and synthetic backends, the CLI and the Python client work end to end. APIs and the wire format may still change.
 
-The production foundation is implemented end to end:
+## Why a daemon?
 
-```text
-strict protocol v0.1 over local Unix sockets (binary frames, JSON payloads)
-clear daemon/client boundary
-wattch-powerd powermeter daemon: linux-rapl (powercap) + synthetic backends
-wattch-testd deterministic daemon for protocol validation and golden tests
-CLI capture/inspect/validate workflow with replayable trace artifacts
-pywattch Python client: updated pyJoules-compatible API
-pyinstrument energy profiler (time-share attribution, clearly labelled)
-energy tests: discovery + runner CLI + VSCode "Energy Tests" extension
-```
-
-## Why the daemon boundary matters
-
-Modern Linux RAPL access may require elevated privileges. Wattch should therefore separate privileged acquisition from unprivileged user tooling:
+On modern Linux, reading RAPL counters usually needs elevated privileges. Wattch keeps that privilege in one place:
 
 ```text
-root/admin side:
-  rapl-wattchd
-    reads protected RAPL counters
-    exposes Wattch protocol over a local socket
-
-user side:
-  wattch CLI
-  pyJoules Wattch backend
-  JouleHunter Wattch frontend
-  benchmark runners
-  AI evaluation tools
+privileged                      unprivileged
+──────────                      ────────────
+wattch-powerd                   wattch CLI
+  reads RAPL counters    ──▶    pywattch (pyJoules-style API)
+  timestamps + batches          energy profiler (pyinstrument)
+  serves a Unix socket          energy tests + VSCode extension
 ```
 
-The daemon is the measurement boundary. The clients should not need root.
-
-## What this repository contains
-
-```text
-crates/wattch-core
-  shared domain primitives: source descriptors, units, evidence classes, samples, manifests, validation
-
-crates/wattch-protocol
-  frame envelope, typed v0.1 messages, stream read/write helpers
-
-crates/wattch-daemon
-  shared daemon runtime: socket server, session state machine, batching, sequence numbers
-
-crates/wattch-powerd
-  powermeter daemon: linux-rapl (powercap sysfs) and synthetic backends
-
-crates/wattch-testd
-  deterministic daemon serving scenario files over the same protocol
-
-crates/wattch-cli
-  wattch sources / capture / inspect / validate against a live daemon
-
-clients/python
-  pywattch: protocol client, pyJoules-compatible meter API, handlers,
-  pyinstrument energy profiler, energy test discovery + runner CLI
-
-editors/vscode-energy-tests
-  VSCode extension: Energy Tests view and results tab
-
-packaging/
-  systemd unit for wattch-powerd
-
-proto/wattch/v0/wattch.proto
-  canonical protocol schema draft
-
-docs/protocol-v0.md     protocol rules, wire format, invariants
-docs/powerd.md          powermeter daemon install and privilege model
-docs/energy-tests.md    energy test conventions and semantics
-docs/architecture-start.md
-
-examples/scenarios      deterministic multi-source scenarios
-examples/energy-tests   demo energy test suite
-examples/bench          benchmark specs used later by the benchmark layer
-```
-
-## Non-goals (still later layers)
-
-```text
-NVML acquisition
-PowerAPI or HWPC Sensor adapters
-impact scoring
-benchmark statistics
-MCP server
-HTML reports
-cluster coordinator
-```
-
-## Architecture rule
-
-The acquisition daemon must stay dumb.
-
-It may:
-
-```text
-list sources
-describe source metadata
-read raw values
-timestamp samples
-assign sequence numbers
-batch samples
-stream or write raw traces
-```
-
-It must not:
-
-```text
-aggregate CPU + GPU
-compute joules/token
-subtract idle baselines
-compare benchmark versions
-infer energy impact
-score quality
-generate reports
-```
-
-Interpretation belongs to offline preprocessing, benchmarking, claim analysis, and reporting.
+Your code, your tests and your profiler never run as root.
 
 ## Quick start
 
-Daemon + CLI:
+### Rust daemon + CLI
 
 ```bash
 cargo build --workspace
 
-# powermeter daemon (auto picks linux-rapl when available, else synthetic)
+# Picks linux-rapl when a usable powercap tree exists, otherwise synthetic.
 ./target/debug/wattch-powerd &
 
 ./target/debug/wattch sources
@@ -158,10 +50,14 @@ cargo build --workspace
 ./target/debug/wattch inspect --run runs/<run-id>
 ```
 
-Python (updated pyJoules API):
+Running as a system service (systemd socket activation, group access, socket paths): see [docs/powerd.md](docs/powerd.md).
+
+### Python
 
 ```bash
-cd clients/python && python3 -m venv .venv && .venv/bin/pip install -e '.[dev,profiler]'
+cd clients/python
+python3 -m venv .venv
+.venv/bin/pip install -e '.[dev,profiler]'
 ```
 
 ```python
@@ -169,22 +65,75 @@ from pywattch import EnergyMeter
 
 with EnergyMeter() as meter:
     workload()
+
 print(meter.get_trace().total_joules)
 ```
 
-Energy tests (and the VSCode "Energy Tests" extension on top of them):
+`pywattch` keeps pyJoules' concepts (meter, decorator, context manager, handlers) but reads energy through the daemon instead of RAPL files. More in [clients/python/README.md](clients/python/README.md).
+
+### Energy tests
+
+Unit tests that assert on joules, with a VSCode "Energy Tests" view on top:
 
 ```bash
 python -m pywattch.energytest run --root examples/energy-tests --json
 ```
 
-Deterministic daemon for protocol work and golden tests:
+See [docs/energy-tests.md](docs/energy-tests.md).
+
+### Deterministic test daemon
+
+Same protocol, scripted data — for protocol work and golden tests without hardware noise:
 
 ```bash
 cargo run -p wattch-testd -- --scenario examples/scenarios/laptop_cpu_gpu_nested.json
 ```
 
-Verification gate:
+## Design rules
+
+**The daemon stays dumb.** It lists sources, describes them, reads raw values, timestamps, sequences, batches and streams them. It does not aggregate CPU + GPU, subtract idle baselines, compute joules per token, compare versions or score impact. Interpretation belongs to clients and offline layers.
+
+**Raw evidence first.** Every sample belongs to a source descriptor that says what the value means (unit, counter vs. instant, hierarchy, wrap range). Traces are written as replayable artifacts, so analysis can be re-run later.
+
+**Protocol first.** Protocol v0.1 runs over local Unix sockets (binary frames, JSON payloads). Rules and invariants: [docs/protocol-v0.md](docs/protocol-v0.md); schema draft: [proto/wattch/v0/wattch.proto](proto/wattch/v0/wattch.proto); rationale: [docs/decisions/0001-protocol-first.md](docs/decisions/0001-protocol-first.md).
+
+## Repository layout
+
+```text
+crates/wattch-core       domain model: sources, units, evidence classes, samples, manifests, validation
+crates/wattch-protocol   frame envelope, typed v0.1 messages, stream helpers
+crates/wattch-daemon     shared daemon runtime: socket server, sessions, batching, peer checks
+crates/wattch-powerd     powermeter daemon: linux-rapl (powercap sysfs) and synthetic backends
+crates/wattch-testd      deterministic daemon serving scenario files
+crates/wattch-cli        `wattch` CLI: sources, capture, inspect, validate
+
+clients/python           pywattch: client, pyJoules-style API, handlers, profiler, energy tests
+editors/vscode-energy-tests   VSCode extension
+packaging/               systemd service + socket units for wattch-powerd
+examples/                scenarios, demo energy tests, benchmark specs
+docs/                    protocol, daemon, energy tests, architecture, decisions
+```
+
+## Not yet
+
+```text
+GPU / NPU acquisition (NVML and others)
+PowerAPI / HWPC Sensor adapters
+impact scoring and benchmark statistics
+MCP server, HTML reports, cluster coordination
+```
+
+## Lineage
+
+Wattch comes from the same work as [pyRAPL](https://github.com/powerapi-ng/pyRAPL) and [pyJoules](https://github.com/powerapi-ng/pyJoules). It moves the privileged measurement into one core so that tools like pyJoules and JouleHunter can sit on top as unprivileged clients.
+
+## Development
+
+```bash
+just --list        # build, test, test-rust, test-python, test-ext, lint, fmt
+```
+
+Full verification gate:
 
 ```bash
 cargo fmt --all && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
@@ -192,23 +141,7 @@ clients/python/.venv/bin/python -m pytest clients/python/tests
 cd editors/vscode-energy-tests && npm run build && npm test
 ```
 
-### Development
-
-Run `just --list` to see the available recipes (`build`, `test`, `test-rust`, `test-python`, `test-ext`, `lint`, `fmt`) — they wrap the commands above. CI runs `cargo fmt`, `cargo clippy`, and the Rust/Python/extension test suites on every push to `main` and every pull request.
-
-## Layering
-
-```text
-pyJoules-style user API / JouleHunter-style profiler / energy tests / VSCode
-  ↓
-pywattch client (unprivileged)
-  ↓
-wattch-powerd local socket (privileged when the backend needs it)
-  ↓
-raw counters: linux-rapl powercap, synthetic, future NVML/...
-```
-
-Future HWPC Sensor integration remains out of scope. It may later become a socket/import adapter, not a core dependency.
+CI runs the Rust, Python and extension suites on every push to `main` and every pull request.
 
 ## License
 
