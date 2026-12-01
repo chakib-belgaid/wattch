@@ -1,5 +1,8 @@
 # Wattch
 
+[![CI](https://github.com/chakib-belgaid/wattch/actions/workflows/ci.yml/badge.svg)](https://github.com/chakib-belgaid/wattch/actions/workflows/ci.yml)
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
+
 **Trace-first energy measurement for software and AI workloads.**
 
 Wattch reads hardware energy counters (RAPL today) through a small privileged daemon, streams raw, timestamped samples over a strict local protocol, and lets unprivileged tools — a CLI, a Python client, a profiler, energy tests — turn those traces into answers.
@@ -37,20 +40,25 @@ Your code, your tests and your profiler never run as root.
 
 ## Quick start
 
+Needs Rust 1.78+ (and Python 3.10+ for the Python client). Real energy data needs Linux with RAPL (Intel or AMD powercap); the synthetic backend runs anywhere, macOS included, without privileges.
+
 ### Rust daemon + CLI
 
 ```bash
 cargo build --workspace
 
-# Picks linux-rapl when a usable powercap tree exists, otherwise synthetic.
-./target/debug/wattch-powerd &
+# Clients find the daemon socket under $XDG_RUNTIME_DIR (or /run/wattch when the daemon runs as root).
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-$(mktemp -d)}"
+
+# Synthetic laptop-like counters, no privilege needed.
+./target/debug/wattch-powerd --backend synthetic &
 
 ./target/debug/wattch sources
 ./target/debug/wattch capture --out runs --duration-ms 2000
 ./target/debug/wattch inspect --run runs/<run-id>
 ```
 
-Running as a system service (systemd socket activation, group access, socket paths): see [docs/powerd.md](docs/powerd.md).
+For real RAPL counters, run `wattch-powerd` as root or as a systemd service. Socket paths, peer access (`--allow-uid`), group access and socket activation are covered in [docs/powerd.md](docs/powerd.md).
 
 ### Python
 
@@ -105,7 +113,7 @@ crates/wattch-protocol   frame envelope, typed v0.1 messages, stream helpers
 crates/wattch-daemon     shared daemon runtime: socket server, sessions, batching, peer checks
 crates/wattch-powerd     powermeter daemon: linux-rapl (powercap sysfs) and synthetic backends
 crates/wattch-testd      deterministic daemon serving scenario files
-crates/wattch-cli        `wattch` CLI: sources, capture, inspect, validate
+crates/wattch-cli        `wattch` CLI: sources, capture, inspect, validate, version
 
 clients/python           pywattch: client, pyJoules-style API, handlers, profiler, energy tests
 editors/vscode-energy-tests   VSCode extension
@@ -125,7 +133,7 @@ MCP server, HTML reports, cluster coordination
 
 ## Lineage
 
-Wattch comes from the same work as [pyRAPL](https://github.com/powerapi-ng/pyRAPL) and [pyJoules](https://github.com/powerapi-ng/pyJoules). It moves the privileged measurement into one core so that tools like pyJoules and JouleHunter can sit on top as unprivileged clients.
+Wattch is by the author of [pyRAPL](https://github.com/powerapi-ng/pyRAPL) and [pyJoules](https://github.com/powerapi-ng/pyJoules). It moves the privileged measurement into one core so that tools like pyJoules and JouleHunter can sit on top as unprivileged clients.
 
 ## Development
 

@@ -15,7 +15,7 @@ edition = "2021"
 rust-version = "1.78"
 license = "MIT OR Apache-2.0"
 authors = ["Mohammed Chakib Belgaid"]
-repository = "https://github.com/chakib-belgaid/wattch-core"
+repository = "https://github.com/chakib-belgaid/wattch"
 
 [workspace.dependencies]
 anyhow = "1"
