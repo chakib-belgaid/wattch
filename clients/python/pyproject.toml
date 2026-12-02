@@ -20,7 +20,7 @@ classifiers = [
 ]
 
 [project.urls]
-Repository = "https://github.com/chakib-belgaid/wattch-core"
+Repository = "https://github.com/chakib-belgaid/wattch"
 
 [project.scripts]
 wattch-energytest = "pywattch.energytest.__main__:main"

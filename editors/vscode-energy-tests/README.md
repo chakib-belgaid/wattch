@@ -35,7 +35,7 @@ the way assertion failures do.
    - or `wattch-testd --scenario …` for deterministic values.
 2. `pywattch` installed for the configured Python interpreter:
    `pip install pywattch` (or `pip install -e clients/python` from the
-   wattch-core repository).
+   wattch repository).
 
 ## Usage
 
