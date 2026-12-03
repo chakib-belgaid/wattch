@@ -6,7 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-description = "Privileged energy acquisition daemon (Intel RAPL via powercap, synthetic fallback)"
+description = "Privileged energy acquisition daemon for Linux RAPL and Apple powermetrics"
 
 [[bin]]
 name = "wattch-powerd"
@@ -17,9 +17,17 @@ anyhow.workspace = true
 clap.workspace = true
 ctrlc.workspace = true
 listenfd.workspace = true
+# Constrain plist's transitive map dependency to the workspace MSRV pin.
+indexmap.workspace = true
+plist = "=1.7.0"
 thiserror.workspace = true
+# Pin plist's transitive parser dependency below its Rust 1.88 MSRV bump.
+time = "=0.3.41"
 tracing.workspace = true
 tracing-subscriber.workspace = true
 wattch-core.workspace = true
 wattch-daemon.workspace = true
 wattch-protocol.workspace = true
+[target.'cfg(target_os = "linux")'.dependencies]
+# Safe perf_event_open boundary; pinned because the crate declares no MSRV.
+perf-event2 = "=0.7.4"

@@ -3,11 +3,12 @@
 //! Layout under the powercap root (default `/sys/class/powercap`):
 //!
 //! ```text
-//! intel-rapl:0/            package (or psys) zone
+//! intel-rapl:0/            package (or psys) zone from the MSR driver
 //!   name                   e.g. "package-0"
 //!   energy_uj              cumulative microjoules
 //!   max_energy_range_uj    wrap point
 //!   intel-rapl:0:0/        subzone, e.g. "core", "uncore", "dram"
+//! intel-rapl-mmio:0/       independent MMIO driver namespace
 //! ```
 //!
 //! The scan is rooted at a configurable directory so it can be exercised on
@@ -24,6 +25,21 @@ use wattch_core::{
 };
 use wattch_daemon::SampleBackend;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum DriverNamespace {
+    Msr,
+    Mmio,
+}
+
+impl DriverNamespace {
+    fn sysfs_prefix(self) -> &'static str {
+        match self {
+            Self::Msr => "intel-rapl",
+            Self::Mmio => "intel-rapl-mmio",
+        }
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum RaplError {
     #[error("powercap root {0} does not exist")]
@@ -31,6 +47,13 @@ pub enum RaplError {
 
     #[error("no RAPL zones found under {0}")]
     NoZones(PathBuf),
+
+    #[error("duplicate RAPL zone identity {identity:?} at {first} and {second}")]
+    DuplicateZoneIdentity {
+        identity: String,
+        first: PathBuf,
+        second: PathBuf,
+    },
 
     #[error("failed to read {path}: {source}")]
     Read {
@@ -61,6 +84,9 @@ fn read_u64(path: &Path) -> Result<u64, RaplError> {
 
 struct Zone {
     dir: PathBuf,
+    /// Powercap driver namespace. Numeric ids are only unique within this
+    /// namespace: `intel-rapl:0` and `intel-rapl-mmio:0` may coexist.
+    driver_namespace: DriverNamespace,
     /// Zone id segments, e.g. `[0]` for a package, `[0, 1]` for a subzone.
     id_segments: Vec<u32>,
     name: String,
@@ -88,12 +114,28 @@ fn scan_zones(root: &Path) -> Result<Vec<Zone>, RaplError> {
                 continue;
             }
             let file_name = entry.file_name().to_string_lossy().to_string();
-            let Some(id_part) = file_name
-                .strip_prefix("intel-rapl-mmio:")
-                .or_else(|| file_name.strip_prefix("intel-rapl:"))
-            else {
+            if matches!(file_name.as_str(), "intel-rapl" | "intel-rapl-mmio") {
+                // Current kernels commonly group zones under one directory
+                // per driver. Older/alternate mounts may expose the zones
+                // directly under the configured root, which remains
+                // supported below.
+                let canonical = fs::canonicalize(&path).map_err(|source| RaplError::Read {
+                    path: path.clone(),
+                    source,
+                })?;
+                if seen.insert(canonical.clone()) {
+                    stack.push(canonical);
+                }
                 continue;
-            };
+            }
+            let (driver_namespace, id_part) =
+                if let Some(id_part) = file_name.strip_prefix("intel-rapl-mmio:") {
+                    (DriverNamespace::Mmio, id_part)
+                } else if let Some(id_part) = file_name.strip_prefix("intel-rapl:") {
+                    (DriverNamespace::Msr, id_part)
+                } else {
+                    continue;
+                };
             let Ok(id_segments) = id_part
                 .split(':')
                 .map(|s| s.parse::<u32>())
@@ -119,6 +161,7 @@ fn scan_zones(root: &Path) -> Result<Vec<Zone>, RaplError> {
             stack.push(path.clone());
             zones.push(Zone {
                 dir: path,
+                driver_namespace,
                 id_segments,
                 name,
                 max_energy_range_uj,
@@ -129,7 +172,23 @@ fn scan_zones(root: &Path) -> Result<Vec<Zone>, RaplError> {
     if zones.is_empty() {
         return Err(RaplError::NoZones(root.to_path_buf()));
     }
-    zones.sort_by(|a, b| a.id_segments.cmp(&b.id_segments).then(a.dir.cmp(&b.dir)));
+    let mut identities = BTreeMap::new();
+    for zone in &zones {
+        let identity = zone_identity(zone);
+        if let Some(first) = identities.insert(identity.clone(), zone.dir.clone()) {
+            return Err(RaplError::DuplicateZoneIdentity {
+                identity,
+                first,
+                second: zone.dir.clone(),
+            });
+        }
+    }
+    zones.sort_by(|a, b| {
+        a.driver_namespace
+            .cmp(&b.driver_namespace)
+            .then(a.id_segments.cmp(&b.id_segments))
+            .then(a.dir.cmp(&b.dir))
+    });
     Ok(zones)
 }
 
@@ -138,6 +197,7 @@ fn kind_for(zone_name: &str) -> SourceKind {
         SourceKind::CpuPackageEnergy
     } else {
         match zone_name {
+            "psys" => SourceKind::PlatformEnergy,
             "core" => SourceKind::CpuCoreEnergy,
             "dram" => SourceKind::DramEnergy,
             _ => SourceKind::Other,
@@ -145,24 +205,27 @@ fn kind_for(zone_name: &str) -> SourceKind {
     }
 }
 
-fn source_path_for(zone: &Zone, parent: Option<&Zone>) -> String {
-    match parent {
-        None => {
-            if zone.name.starts_with("package") {
-                format!("cpu/package/{}/energy", zone.id_segments[0])
-            } else {
-                format!("platform/{}/energy", zone.name)
-            }
-        }
-        Some(parent_zone) => {
-            let parent_base = if parent_zone.name.starts_with("package") {
-                format!("cpu/package/{}", parent_zone.id_segments[0])
-            } else {
-                format!("platform/{}", parent_zone.name)
-            };
-            format!("{parent_base}/{}/energy", zone.name)
-        }
-    }
+fn zone_identity(zone: &Zone) -> String {
+    let ids = zone
+        .id_segments
+        .iter()
+        .map(u32::to_string)
+        .collect::<Vec<_>>()
+        .join(":");
+    format!("{}:{ids}", zone.driver_namespace.sysfs_prefix())
+}
+
+fn source_path_for(zone: &Zone) -> String {
+    let ids = zone
+        .id_segments
+        .iter()
+        .map(u32::to_string)
+        .collect::<Vec<_>>()
+        .join("/");
+    format!(
+        "powercap/{}/{ids}/energy",
+        zone.driver_namespace.sysfs_prefix()
+    )
 }
 
 /// RAPL backend: one source per powercap zone, cumulative microjoules.
@@ -186,40 +249,35 @@ impl RaplBackend {
         for (index, zone) in zones.iter().enumerate() {
             let local_source_id = index as u32 + 1;
             let parent = if zone.id_segments.len() > 1 {
-                zones
-                    .iter()
-                    .find(|z| z.id_segments == zone.id_segments[..zone.id_segments.len() - 1])
+                zones.iter().find(|candidate| {
+                    candidate.driver_namespace == zone.driver_namespace
+                        && candidate.id_segments == zone.id_segments[..zone.id_segments.len() - 1]
+                })
             } else {
                 None
             };
 
-            let dir_name = zone
-                .dir
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_default();
+            let identity = zone_identity(zone);
             let mut labels = BTreeMap::new();
-            labels.insert("zone".to_string(), dir_name.clone());
+            labels.insert("zone".to_string(), identity.clone());
             labels.insert("zone_name".to_string(), zone.name.clone());
+            labels.insert(
+                "driver_namespace".to_string(),
+                zone.driver_namespace.sysfs_prefix().to_string(),
+            );
 
             descriptors.push(SourceDescriptor {
                 local_source_id,
-                source_uid: format!("rapl://{node_id}/{dir_name}"),
+                source_uid: format!("rapl://{node_id}/{identity}"),
                 node_id: node_id.to_string(),
                 backend: "linux-rapl".to_string(),
                 kind: kind_for(&zone.name),
                 unit: Unit::Microjoule,
                 temporality: Temporality::Cumulative,
                 evidence_class: EvidenceClass::RawHardwareCounter,
-                source_path: source_path_for(zone, parent),
-                parent_source_uid: parent.map(|p| {
-                    let parent_dir = p
-                        .dir
-                        .file_name()
-                        .map(|n| n.to_string_lossy().to_string())
-                        .unwrap_or_default();
-                    format!("rapl://{node_id}/{parent_dir}")
-                }),
+                source_path: source_path_for(zone),
+                parent_source_uid: parent
+                    .map(|parent| format!("rapl://{node_id}/{}", zone_identity(parent))),
                 clock_domain: "monotonic".to_string(),
                 sampling_mode: SamplingMode::Polled,
                 nominal_period_ns: None,
@@ -271,6 +329,7 @@ impl SampleBackend for RaplBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
 
     fn write_zone(dir: &Path, name: &str, energy: u64, max: u64) {
         fs::create_dir_all(dir).unwrap();
@@ -286,7 +345,8 @@ mod tests {
             std::thread::current().id()
         ));
         let _ = fs::remove_dir_all(&root);
-        let pkg0 = root.join("intel-rapl:0");
+        let msr_root = root.join("intel-rapl");
+        let pkg0 = msr_root.join("intel-rapl:0");
         write_zone(&pkg0, "package-0", 1_000_000, 262_143_328_850);
         write_zone(
             &pkg0.join("intel-rapl:0:0"),
@@ -301,7 +361,7 @@ mod tests {
             65_712_999_613,
         );
         write_zone(
-            &root.join("intel-rapl:1"),
+            &msr_root.join("intel-rapl:1"),
             "psys",
             5_000_000,
             262_143_328_850,
@@ -317,7 +377,7 @@ mod tests {
         assert_eq!(descriptors.len(), 4);
 
         let package = &descriptors[0];
-        assert_eq!(package.source_path, "cpu/package/0/energy");
+        assert_eq!(package.source_path, "powercap/intel-rapl/0/energy");
         assert_eq!(package.kind, SourceKind::CpuPackageEnergy);
         assert_eq!(package.unit, Unit::Microjoule);
         assert_eq!(package.temporality, Temporality::Cumulative);
@@ -325,10 +385,14 @@ mod tests {
         assert_eq!(package.max_value, Some(262_143_328_850.0));
         assert_eq!(package.parent_source_uid, None);
         assert_eq!(package.source_uid, "rapl://node-x/intel-rapl:0");
+        assert_eq!(
+            package.labels.get("driver_namespace").map(String::as_str),
+            Some("intel-rapl")
+        );
 
         let core = descriptors
             .iter()
-            .find(|d| d.source_path == "cpu/package/0/core/energy")
+            .find(|d| d.source_path == "powercap/intel-rapl/0/0/energy")
             .expect("core subzone");
         assert_eq!(core.kind, SourceKind::CpuCoreEnergy);
         assert_eq!(
@@ -338,75 +402,100 @@ mod tests {
 
         let dram = descriptors
             .iter()
-            .find(|d| d.source_path == "cpu/package/0/dram/energy")
+            .find(|d| d.source_path == "powercap/intel-rapl/0/1/energy")
             .expect("dram subzone");
         assert_eq!(dram.kind, SourceKind::DramEnergy);
 
         let psys = descriptors
             .iter()
-            .find(|d| d.source_path == "platform/psys/energy")
+            .find(|d| d.source_path == "powercap/intel-rapl/1/energy")
             .expect("psys zone");
-        assert_eq!(psys.kind, SourceKind::Other);
+        assert_eq!(psys.kind, SourceKind::PlatformEnergy);
 
         let _ = fs::remove_dir_all(root);
     }
 
-    #[cfg(unix)]
     #[test]
-    fn sysfs_class_aliases_emit_each_zone_once() {
-        use std::os::unix::fs::symlink;
-
-        let root = fake_tree("class-aliases");
-        let class_root = root.join("class");
-        fs::create_dir(&class_root).unwrap();
-        // Linux exposes each zone in /sys/class/powercap as a symlink,
-        // including children already reachable through the package link.
-        for relative in [
-            "intel-rapl:0",
-            "intel-rapl:0/intel-rapl:0:0",
-            "intel-rapl:0/intel-rapl:0:1",
-            "intel-rapl:1",
-        ] {
-            let zone = root.join(relative);
-            symlink(&zone, class_root.join(zone.file_name().unwrap())).unwrap();
-        }
-
-        let mut backend = RaplBackend::new(&class_root, "node-x").unwrap();
-        assert_eq!(backend.descriptors().len(), 4, "one source per real zone");
-        wattch_core::validate_source_set(backend.descriptors()).unwrap();
-        assert_eq!(backend.sample().len(), 4, "read every counter only once");
-        let core = backend
-            .descriptors()
-            .iter()
-            .find(|d| d.kind == SourceKind::CpuCoreEnergy)
-            .unwrap();
-        assert_eq!(
-            core.parent_source_uid.as_deref(),
-            Some("rapl://node-x/intel-rapl:0")
+    fn overlapping_msr_and_mmio_zone_ids_keep_independent_topologies() {
+        let root = fake_tree("dual-driver");
+        let mmio_package = root.join("intel-rapl-mmio/intel-rapl-mmio:0");
+        write_zone(&mmio_package, "package-0", 2_000_000, 262_143_328_850);
+        write_zone(
+            &mmio_package.join("intel-rapl-mmio:0:0"),
+            "core",
+            800_000,
+            262_143_328_850,
         );
 
-        fs::remove_dir_all(root).unwrap();
+        let backend = RaplBackend::new(&root, "node-x").unwrap();
+        let descriptors = backend.descriptors();
+        assert_eq!(descriptors.len(), 6);
+
+        let source_uids = descriptors
+            .iter()
+            .map(|source| source.source_uid.as_str())
+            .collect::<BTreeSet<_>>();
+        let source_paths = descriptors
+            .iter()
+            .map(|source| source.source_path.as_str())
+            .collect::<BTreeSet<_>>();
+        assert_eq!(source_uids.len(), descriptors.len());
+        assert_eq!(source_paths.len(), descriptors.len());
+
+        let msr_package = descriptors
+            .iter()
+            .find(|source| source.source_uid == "rapl://node-x/intel-rapl:0")
+            .unwrap();
+        let msr_core = descriptors
+            .iter()
+            .find(|source| source.source_uid == "rapl://node-x/intel-rapl:0:0")
+            .unwrap();
+        let mmio_package = descriptors
+            .iter()
+            .find(|source| source.source_uid == "rapl://node-x/intel-rapl-mmio:0")
+            .unwrap();
+        let mmio_core = descriptors
+            .iter()
+            .find(|source| source.source_uid == "rapl://node-x/intel-rapl-mmio:0:0")
+            .unwrap();
+
+        assert_eq!(
+            msr_core.parent_source_uid.as_deref(),
+            Some(msr_package.source_uid.as_str())
+        );
+        assert_eq!(
+            mmio_core.parent_source_uid.as_deref(),
+            Some(mmio_package.source_uid.as_str())
+        );
+        assert_ne!(msr_package.source_path, mmio_package.source_path);
+        assert_ne!(msr_core.source_path, mmio_core.source_path);
+        assert_eq!(
+            msr_core.labels.get("driver_namespace").map(String::as_str),
+            Some("intel-rapl")
+        );
+        assert_eq!(
+            mmio_core.labels.get("driver_namespace").map(String::as_str),
+            Some("intel-rapl-mmio")
+        );
+        wattch_core::validate_source_set(descriptors).unwrap();
+
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
-    fn distinct_msr_and_mmio_zones_are_not_merged() {
-        let root = fake_tree("msr-mmio");
+    fn duplicate_identity_is_rejected_instead_of_emitting_ambiguous_uids() {
+        let root = fake_tree("duplicate-zone-identity");
         write_zone(
-            &root.join("intel-rapl-mmio:0"),
-            "package-0",
-            1_000_000,
+            &root.join("intel-rapl/intel-rapl:0/intel-rapl:0"),
+            "duplicate-package-0",
+            3_000_000,
             262_143_328_850,
         );
-        let mut backend = RaplBackend::new(&root, "node-x").unwrap();
-        assert_eq!(backend.descriptors().len(), 5);
-        wattch_core::validate_source_set(backend.descriptors()).unwrap();
-        assert!(backend
-            .descriptors()
-            .iter()
-            .any(|d| d.source_uid == "rapl://node-x/intel-rapl-mmio:0"));
-        assert_eq!(backend.sample().len(), 5);
 
-        fs::remove_dir_all(root).unwrap();
+        let error = RaplBackend::new(&root, "node-x").unwrap_err();
+        assert!(matches!(error, RaplError::DuplicateZoneIdentity { .. }));
+
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
@@ -419,7 +508,7 @@ mod tests {
         assert_eq!(package.1, RawValue::I64(1_000_000));
 
         // Counter advances between reads.
-        fs::write(root.join("intel-rapl:0/energy_uj"), "1500000\n").unwrap();
+        fs::write(root.join("intel-rapl/intel-rapl:0/energy_uj"), "1500000\n").unwrap();
         let readings = backend.sample();
         let package = readings.iter().find(|(id, _)| *id == 1).unwrap();
         assert_eq!(package.1, RawValue::I64(1_500_000));
@@ -431,7 +520,7 @@ mod tests {
     fn unreadable_zone_is_skipped_not_fatal() {
         let root = fake_tree("skip");
         let mut backend = RaplBackend::new(&root, "node-x").unwrap();
-        fs::write(root.join("intel-rapl:0/energy_uj"), "garbage\n").unwrap();
+        fs::write(root.join("intel-rapl/intel-rapl:0/energy_uj"), "garbage\n").unwrap();
         let readings = backend.sample();
         assert_eq!(readings.len(), 3);
         assert!(!readings.iter().any(|(id, _)| *id == 1));
@@ -444,7 +533,7 @@ mod tests {
         let root = fake_tree("overflow");
         let mut backend = RaplBackend::new(&root, "node-x").unwrap();
         fs::write(
-            root.join("intel-rapl:0/energy_uj"),
+            root.join("intel-rapl/intel-rapl:0/energy_uj"),
             format!("{}\n", u64::MAX),
         )
         .unwrap();
@@ -486,6 +575,45 @@ mod tests {
     fn missing_root_is_an_error() {
         let err = RaplBackend::new(Path::new("/definitely/missing/powercap"), "n").unwrap_err();
         assert!(matches!(err, RaplError::MissingRoot(_)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sysfs_class_aliases_emit_each_zone_once() {
+        use std::os::unix::fs::symlink;
+
+        let root = fake_tree("class-aliases");
+        let class_root = root.join("class");
+        fs::create_dir(&class_root).unwrap();
+        // Linux exposes each zone in /sys/class/powercap as a symlink,
+        // including the driver directory and children already reachable
+        // through the package link.
+        symlink(root.join("intel-rapl"), class_root.join("intel-rapl")).unwrap();
+        for relative in [
+            "intel-rapl/intel-rapl:0",
+            "intel-rapl/intel-rapl:0/intel-rapl:0:0",
+            "intel-rapl/intel-rapl:0/intel-rapl:0:1",
+            "intel-rapl/intel-rapl:1",
+        ] {
+            let zone = root.join(relative);
+            symlink(&zone, class_root.join(zone.file_name().unwrap())).unwrap();
+        }
+
+        let mut backend = RaplBackend::new(&class_root, "node-x").unwrap();
+        assert_eq!(backend.descriptors().len(), 4, "one source per real zone");
+        wattch_core::validate_source_set(backend.descriptors()).unwrap();
+        assert_eq!(backend.sample().len(), 4, "read every counter only once");
+        let core = backend
+            .descriptors()
+            .iter()
+            .find(|d| d.kind == SourceKind::CpuCoreEnergy)
+            .unwrap();
+        assert_eq!(
+            core.parent_source_uid.as_deref(),
+            Some("rapl://node-x/intel-rapl:0")
+        );
+
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

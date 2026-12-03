@@ -8,6 +8,7 @@ owns the hardware boundary.
 
 from ._messages import (
     PROTOCOL_VERSION,
+    EventRead,
     RawSample,
     RawSampleBatch,
     SourceDescriptor,
@@ -42,6 +43,7 @@ __all__ = [
     "EnergyProfiler",
     "EnergySample",
     "EnergyTrace",
+    "EventRead",
     "PrintHandler",
     "RawSample",
     "RawSampleBatch",

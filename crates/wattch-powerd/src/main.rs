@@ -2,17 +2,38 @@ use anyhow::{Context, Result};
 use clap::{Parser, ValueEnum};
 use std::path::PathBuf;
 use wattch_daemon::{DaemonIdentity, PeerPolicy, SampleBackend, ServerConfig, SocketSource};
+use wattch_powerd::composite::{CloneSampleBackend, CompositeBackend};
+use wattch_powerd::linux_os::{LinuxOsBackend, LinuxOsPaths};
+use wattch_powerd::perf_rapl::{PerfRaplBackend, PerfRaplPaths};
+use wattch_powerd::powermetrics::PowermetricsBackend;
 use wattch_powerd::rapl::RaplBackend;
 use wattch_powerd::synthetic::SyntheticBackend;
 
+type BackendFactory = Box<dyn Fn() -> Box<dyn SampleBackend> + Send + Sync>;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 enum BackendChoice {
-    /// Pick linux-rapl when a powercap tree exists, otherwise synthetic.
+    /// Pick apple-powermetrics on macOS; powercap RAPL, then perf RAPL,
+    /// then synthetic on Linux (perf-first awaits live acceptance).
     Auto,
     /// Linux RAPL via the powercap sysfs interface (usually needs privilege).
     LinuxRapl,
+    /// Linux perf RAPL, raw 2^-32 J counts (requires CAP_PERFMON).
+    LinuxPerfRapl,
+    /// Apple powermetrics CPU/GPU/ANE estimates (macOS, requires root).
+    ApplePowermetrics,
     /// Deterministic synthetic laptop topology, no privilege required.
     Synthetic,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+enum OsTelemetryChoice {
+    /// Include Linux OS telemetry when supported, otherwise continue without it.
+    Auto,
+    /// Require Linux OS telemetry and fail startup when no source is available.
+    On,
+    /// Expose only the selected power/energy backend.
+    Off,
 }
 
 #[derive(Debug, Parser)]
@@ -21,10 +42,9 @@ enum BackendChoice {
 struct Args {
     /// Unix socket path to serve the Wattch protocol on.
     ///
-    /// Defaults to (in order of preference): /run/wattch/wattch-powerd.sock
-    /// when running as root, $XDG_RUNTIME_DIR/wattch/wattch-powerd.sock, or
-    /// a per-uid path under /tmp. Clients only auto-discover the first two;
-    /// pass --socket explicitly when using /tmp. See docs/powerd.md.
+    /// Defaults to the platform root runtime directory when running as root,
+    /// then $XDG_RUNTIME_DIR/wattch, then a per-uid path under /tmp. Clients
+    /// do not auto-discover /tmp. See docs/powerd.md.
     #[arg(long)]
     socket: Option<PathBuf>,
 
@@ -35,6 +55,19 @@ struct Args {
     #[arg(long, default_value = "/sys/class/powercap")]
     powercap_root: PathBuf,
 
+    /// Linux PMU sysfs root for perf RAPL discovery.
+    #[arg(long, default_value = "/sys/bus/event_source/devices")]
+    perf_event_source_root: PathBuf,
+
+    /// CPU information used to reject virtualized perf RAPL hosts.
+    #[arg(long, default_value = "/proc/cpuinfo")]
+    proc_cpuinfo: PathBuf,
+
+    /// Native powermetrics collection interval in milliseconds. Client
+    /// intervals may be faster, but only fresh Apple samples are emitted.
+    #[arg(long, default_value_t = 1_000)]
+    powermetrics_interval_ms: u64,
+
     /// Node identity recorded in source descriptors.
     #[arg(long, default_value = "local-node")]
     node_id: String,
@@ -42,6 +75,26 @@ struct Args {
     /// Seed for the synthetic backend.
     #[arg(long, default_value_t = 42)]
     seed: u64,
+
+    /// Compose raw Linux scheduler/CPU-state/thermal/wakeup sources with the powermeter.
+    #[arg(long, value_enum, default_value_t = OsTelemetryChoice::Auto)]
+    os_telemetry: OsTelemetryChoice,
+
+    /// Linux proc-stat path (overridable for containers and tests).
+    #[arg(long, default_value = "/proc/stat")]
+    proc_stat: PathBuf,
+
+    /// Linux CPU sysfs root (overridable for containers and tests).
+    #[arg(long, default_value = "/sys/devices/system/cpu")]
+    cpu_sysfs_root: PathBuf,
+
+    /// Linux thermal sysfs root (overridable for containers and tests).
+    #[arg(long, default_value = "/sys/class/thermal")]
+    thermal_sysfs_root: PathBuf,
+
+    /// Linux sysfs root containing per-source wakeup event counters.
+    #[arg(long, default_value = "/sys/class/wakeup")]
+    wakeup_sources_root: PathBuf,
 
     /// Additional uid allowed to connect (repeatable). uid 0 and the
     /// daemon's own effective uid are always allowed.
@@ -64,42 +117,68 @@ fn main() -> Result<()> {
 
     let args = Args::parse();
 
-    let backend = match args.backend {
-        BackendChoice::Auto => {
-            if args.powercap_root.is_dir()
-                && RaplBackend::new(&args.powercap_root, &args.node_id).is_ok()
-            {
-                BackendChoice::LinuxRapl
-            } else {
-                tracing::warn!(
-                    powercap_root = %args.powercap_root.display(),
-                    "no usable RAPL zones; falling back to the synthetic backend"
-                );
-                BackendChoice::Synthetic
+    let linux_os_paths = LinuxOsPaths {
+        proc_stat: args.proc_stat.clone(),
+        cpu_root: args.cpu_sysfs_root.clone(),
+        thermal_root: args.thermal_sysfs_root.clone(),
+        wakeup_root: args.wakeup_sources_root.clone(),
+    };
+    let os_telemetry = match args.os_telemetry {
+        OsTelemetryChoice::Off => None,
+        OsTelemetryChoice::On => Some(
+            LinuxOsBackend::new(linux_os_paths, &args.node_id)
+                .context("required Linux OS telemetry unavailable")?,
+        ),
+        OsTelemetryChoice::Auto => match LinuxOsBackend::new(linux_os_paths, &args.node_id) {
+            Ok(backend) => Some(backend),
+            Err(error) => {
+                tracing::info!(error = %error, "Linux OS telemetry unavailable; continuing");
+                None
             }
-        }
-        explicit => explicit,
+        },
     };
 
-    // Scan the powercap tree once so misconfiguration fails at startup, not
-    // per connection, and so every connection shares the same probed zone
-    // list (`RaplBackend` is a cheap `Clone` of already-read data) instead
-    // of re-scanning powercap on each new connection. If the powercap tree
-    // disappears later (module unload, permission change), that surfaces as
-    // per-sample read errors on the existing skip-with-warn path in
-    // `RaplBackend::sample`, not a re-scan and not a panic.
-    let make_backend: Box<dyn Fn() -> Box<dyn SampleBackend> + Send + Sync> = match backend {
+    // Probe and validate the full source composition once. Each connection
+    // then receives a clone of that prototype, so invalid descriptors fail
+    // startup instead of panicking inside the server's infallible factory.
+    let (backend, make_backend) = match args.backend {
         BackendChoice::LinuxRapl => {
             let probed = RaplBackend::new(&args.powercap_root, &args.node_id)
                 .context("linux-rapl backend unavailable")?;
-            Box::new(move || Box::new(probed.clone()))
+            (
+                BackendChoice::LinuxRapl,
+                make_backend_factory(probed, os_telemetry.clone())?,
+            )
+        }
+        BackendChoice::LinuxPerfRapl => {
+            let probed = PerfRaplBackend::new(&perf_paths(&args), &args.node_id).context(
+                "linux-perf-rapl backend unavailable; needs Linux, CAP_PERFMON (or perf_event_paranoid < 1) and a kernel power PMU",
+            )?;
+            (
+                BackendChoice::LinuxPerfRapl,
+                make_backend_factory(probed, os_telemetry.clone())?,
+            )
+        }
+        BackendChoice::Auto if !cfg!(target_os = "macos") => {
+            select_linux_auto_backend(&args, os_telemetry.clone())?
+        }
+        BackendChoice::Auto | BackendChoice::ApplePowermetrics => {
+            let probed = PowermetricsBackend::new(&args.node_id, args.powermetrics_interval_ms)
+                .context(
+                    "apple-powermetrics backend unavailable; on macOS run wattch-powerd as root",
+                )?;
+            (
+                BackendChoice::ApplePowermetrics,
+                make_backend_factory(probed, os_telemetry.clone())?,
+            )
         }
         BackendChoice::Synthetic => {
-            let node_id = args.node_id.clone();
-            let seed = args.seed;
-            Box::new(move || Box::new(SyntheticBackend::new(&node_id, seed)))
+            let probed = SyntheticBackend::new(&args.node_id, args.seed);
+            (
+                BackendChoice::Synthetic,
+                make_backend_factory(probed, os_telemetry.clone())?,
+            )
         }
-        BackendChoice::Auto => unreachable!("auto resolved above"),
     };
 
     // systemd socket activation: if systemd handed us a pre-bound socket
@@ -162,4 +241,217 @@ fn main() -> Result<()> {
     let _ = stop_rx.recv();
     handle.shutdown();
     Ok(())
+}
+
+fn perf_paths(args: &Args) -> PerfRaplPaths {
+    PerfRaplPaths {
+        event_source_root: args.perf_event_source_root.clone(),
+        cpu_root: args.cpu_sysfs_root.clone(),
+        powercap_root: args.powercap_root.clone(),
+        proc_cpuinfo: args.proc_cpuinfo.clone(),
+    }
+}
+
+fn select_linux_auto_backend(
+    args: &Args,
+    os_telemetry: Option<LinuxOsBackend>,
+) -> Result<(BackendChoice, BackendFactory)> {
+    select_linux_auto_backend_with_perf(args, os_telemetry, PerfRaplBackend::new)
+}
+
+fn select_linux_auto_backend_with_perf(
+    args: &Args,
+    os_telemetry: Option<LinuxOsBackend>,
+    probe_perf: impl FnOnce(
+        &PerfRaplPaths,
+        &str,
+    ) -> Result<PerfRaplBackend, wattch_powerd::perf_rapl::PerfRaplError>,
+) -> Result<(BackendChoice, BackendFactory)> {
+    // Keep powercap first until the physical perf/powercap acceptance gate passes.
+    let powercap = RaplBackend::new(&args.powercap_root, &args.node_id)
+        .map_err(anyhow::Error::from)
+        .and_then(|mut backend| {
+            // Metadata is world-readable even when energy_uj is root-only.
+            // Read every counter once before committing auto to this backend.
+            let count = backend.sample().len();
+            anyhow::ensure!(
+                count == backend.descriptors().len(),
+                "powercap counters are not all readable/representable"
+            );
+            Ok(backend)
+        });
+    match powercap {
+        Ok(probed) => {
+            return Ok((
+                BackendChoice::LinuxRapl,
+                make_backend_factory(probed, os_telemetry)?,
+            ))
+        }
+        Err(error) => tracing::info!(error=%error, "powercap RAPL unavailable; trying perf RAPL"),
+    }
+    match probe_perf(&perf_paths(args), &args.node_id) {
+        Ok(probed) => {
+            return Ok((
+                BackendChoice::LinuxPerfRapl,
+                make_backend_factory(probed, os_telemetry)?,
+            ))
+        }
+        Err(error) => {
+            tracing::info!(error=%error, "perf RAPL unavailable; falling back to synthetic")
+        }
+    }
+    Ok((
+        BackendChoice::Synthetic,
+        make_backend_factory(
+            SyntheticBackend::new(&args.node_id, args.seed),
+            os_telemetry,
+        )?,
+    ))
+}
+
+fn make_backend_factory<B>(
+    powermeter: B,
+    os_telemetry: Option<LinuxOsBackend>,
+) -> Result<BackendFactory>
+where
+    B: SampleBackend + Clone + Sync + 'static,
+{
+    let Some(os_telemetry) = os_telemetry else {
+        return Ok(Box::new(move || Box::new(powermeter.clone())));
+    };
+    let children: Vec<Box<dyn CloneSampleBackend>> =
+        vec![Box::new(powermeter), Box::new(os_telemetry)];
+    let prototype = CompositeBackend::new(children)
+        .context("powermeter and OS telemetry descriptors cannot be composed")?;
+    Ok(Box::new(move || Box::new(prototype.clone())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_perf_backend_and_discovery_paths() {
+        let args = Args::try_parse_from([
+            "wattch-powerd",
+            "--backend",
+            "linux-perf-rapl",
+            "--perf-event-source-root",
+            "/fixture/pmu",
+            "--proc-cpuinfo",
+            "/fixture/cpuinfo",
+        ])
+        .unwrap();
+        assert_eq!(args.backend, BackendChoice::LinuxPerfRapl);
+        assert_eq!(args.perf_event_source_root, PathBuf::from("/fixture/pmu"));
+        assert_eq!(args.proc_cpuinfo, PathBuf::from("/fixture/cpuinfo"));
+    }
+
+    #[test]
+    fn auto_with_no_linux_meters_selects_synthetic() {
+        let args = Args::try_parse_from([
+            "wattch-powerd",
+            "--powercap-root",
+            "/definitely/missing/powercap",
+            "--perf-event-source-root",
+            "/definitely/missing/pmu",
+        ])
+        .unwrap();
+        let (choice, factory) = select_linux_auto_backend(&args, None).unwrap();
+        assert_eq!(choice, BackendChoice::Synthetic);
+        assert!(factory()
+            .descriptors()
+            .iter()
+            .all(|s| s.backend == "synthetic"));
+    }
+
+    #[test]
+    fn auto_keeps_powercap_first_until_live_perf_acceptance() {
+        let root =
+            std::env::temp_dir().join(format!("wattch-auto-powercap-{}", std::process::id()));
+        let zone = root.join("intel-rapl:0");
+        std::fs::create_dir_all(&zone).unwrap();
+        std::fs::write(zone.join("name"), "package-0").unwrap();
+        std::fs::write(zone.join("energy_uj"), "1000000").unwrap();
+        let args = Args::try_parse_from([
+            "wattch-powerd",
+            "--powercap-root",
+            root.to_str().unwrap(),
+            "--perf-event-source-root",
+            "/definitely/missing/pmu",
+        ])
+        .unwrap();
+        let (choice, factory) = select_linux_auto_backend(&args, None).unwrap();
+        assert_eq!(choice, BackendChoice::LinuxRapl);
+        assert_eq!(factory().descriptors()[0].backend, "linux-rapl");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn auto_skips_unreadable_powercap_for_usable_perf() {
+        use wattch_powerd::perf_rapl::{CounterOpener, CounterSpec, PerfCounter};
+        struct Counter;
+        impl PerfCounter for Counter {
+            fn read(&mut self) -> std::io::Result<u64> {
+                Ok(65536)
+            }
+        }
+        struct Opener;
+        impl CounterOpener for Opener {
+            fn open(&mut self, _: &CounterSpec) -> std::io::Result<Box<dyn PerfCounter>> {
+                Ok(Box::new(Counter))
+            }
+        }
+        let root =
+            std::env::temp_dir().join(format!("wattch-auto-unreadable-{}", std::process::id()));
+        let zone = root.join("powercap/intel-rapl:0");
+        std::fs::create_dir_all(zone.join("energy_uj")).unwrap();
+        // A directory exists at energy_uj, so metadata discovery succeeds but
+        // the actual counter read fails on every OS, including tests run as root.
+        std::fs::write(zone.join("name"), "package-0").unwrap();
+        let pmu = root.join("pmu/power");
+        std::fs::create_dir_all(pmu.join("events")).unwrap();
+        for (file, text) in [
+            ("type", "23"),
+            ("cpumask", "0"),
+            ("events/energy-pkg", "event=0x02"),
+            ("events/energy-pkg.scale", "2.3283064365386962890625e-10"),
+            ("events/energy-pkg.unit", "Joules"),
+        ] {
+            std::fs::write(pmu.join(file), text).unwrap();
+        }
+        std::fs::create_dir_all(root.join("cpu/cpu0/topology")).unwrap();
+        std::fs::write(root.join("cpu/cpu0/topology/physical_package_id"), "0").unwrap();
+        std::fs::write(root.join("cpuinfo"), "flags : sse").unwrap();
+        let args = Args::try_parse_from([
+            "wattch-powerd",
+            "--powercap-root",
+            root.join("powercap").to_str().unwrap(),
+            "--perf-event-source-root",
+            root.join("pmu").to_str().unwrap(),
+            "--cpu-sysfs-root",
+            root.join("cpu").to_str().unwrap(),
+            "--proc-cpuinfo",
+            root.join("cpuinfo").to_str().unwrap(),
+        ])
+        .unwrap();
+        let (choice, factory) = select_linux_auto_backend_with_perf(&args, None, |paths, node| {
+            PerfRaplBackend::with_opener(paths, node, &mut Opener)
+        })
+        .unwrap();
+        assert_eq!(choice, BackendChoice::LinuxPerfRapl);
+        let mut backend = factory();
+        assert_eq!(backend.descriptors()[0].backend, "linux-perf-rapl");
+        assert_eq!(
+            backend.sample(),
+            vec![(1, wattch_core::RawValue::I64(65536))]
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn explicit_perf_backend_is_unavailable_off_linux() {
+        assert!(PerfRaplBackend::new(&PerfRaplPaths::default(), "n").is_err());
+    }
 }
