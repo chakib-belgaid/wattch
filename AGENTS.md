@@ -8,22 +8,18 @@ The project is not a RAPL wrapper. It is a production-oriented foundation for re
 
 ## Current project phase
 
-The current phase is the **starting production foundation**.
-
-The goal is to build:
+The production measurement spine is consolidated on `main` (protocol `0.2.1`):
 
 ```text
-strict protocol
-shared core model
-deterministic measurement daemon
-CLI capture/inspect/validate workflow
-replayable trace artifacts
-golden tests
+strict protocol v0.2.1 (binary WCH0 frames, JSON payloads, events, opt-in event_reads)
+shared core model and stream validator (wattch-core, wattch-protocol, wattch-daemon)
+privileged acquisition daemon (wattch-powerd: linux-rapl, linux-perf-rapl, apple-powermetrics, linux-os, synthetic)
+deterministic measurement daemon (wattch-testd)
+CLI (wattch: sources, capture, run, inspect, validate) and MCP adapter (wattch-mcp)
+unprivileged Python client, profiler, energy tests, and VSCode extension (pywattch)
 ```
 
-The first implementation must prove the architecture without hardware noise.
-
-Do **not** start with real RAPL, NVML, PowerAPI, HWPC Sensor, MCP, or impact scoring unless explicitly requested.
+Keep new features hardware-testable through `wattch-testd` first, and keep interpretation outside `wattch-powerd`.
 
 ## Default target
 
@@ -382,27 +378,20 @@ hardware-specific crates
 
 Do not add PowerAPI/HWPC dependencies in this phase.
 
-## What not to build yet
+## What is still out of scope for the core daemon
 
-Do not implement these unless explicitly requested:
+Do not add these to `wattch-powerd` or the core protocol unless explicitly planned:
 
 ```text
-real RAPL backend
 NVIDIA/NVML backend
-macOS powermetrics backend
-HWPC Sensor adapter
-PowerAPI adapter
-pyJoules rewrite
-JouleHunter rewrite
-impact score
-AI benchmark harness
-MCP server
+HWPC Sensor / PowerAPI adapters
+impact estimator modeling inside wattch-powerd (belongs in a separate unprivileged daemon/client)
 HTML report generator
 cluster coordinator
 web dashboard
 ```
 
-Keep them visible in docs as future directions, not in the starting implementation.
+Keep them visible in docs as separate layers or future directions.
 
 ## Acceptance criteria for the first vertical slice
 

@@ -55,6 +55,27 @@ enum SamplingMode {
   SYNTHETIC = 5;
 }
 
+enum SourceKind {
+  SOURCE_KIND_UNSPECIFIED = 0;
+  CPU_PACKAGE_ENERGY = 1;
+  PLATFORM_ENERGY = 2;
+  CPU_CORE_ENERGY = 3;
+  DRAM_ENERGY = 4;
+  CPU_POWER = 5;
+  GPU_POWER = 6;
+  ANE_POWER = 7;
+  WALL_POWER = 8;
+  C_STATE_RESIDENCY = 9;
+  P_STATE_FREQUENCY = 10;
+  WAKEUP_COUNTER = 11;
+  CONTEXT_SWITCH_COUNTER = 12;
+  INTERRUPT_COUNTER = 13;
+  SAMPLE_INTERVAL_DURATION = 14;
+  BENCHMARK_EVENT = 15;
+  AI_SPAN_EVENT = 16;
+  OTHER = 17;
+}
+
 message SourceDescriptor {
   // Local numeric id used by RawSample. Valid only inside this daemon/run.
   uint32 local_source_id = 1;
@@ -65,11 +86,13 @@ message SourceDescriptor {
   // Node identity. Local-only runs can use "local".
   string node_id = 3;
 
-  // Backend name: deterministic, rapl, nvml, powermetrics, external, os, etc.
+  // Backend name: deterministic, linux-rapl, linux-perf-rapl, apple-powermetrics, linux-os, synthetic, etc.
   string backend = 4;
 
-  // Semantic kind: cpu_package_energy, gpu_power, c_state_residency, wakeups, etc.
-  string kind = 5;
+  // Semantic kind matching crates/wattch-core/src/model.rs `SourceKind`.
+  // Note: live v0.2.x frames serialize JSON payloads inside the WCH0 envelope;
+  // this .proto file is the canonical schema draft for future protobuf payloads.
+  SourceKind kind = 5;
 
   Unit unit = 6;
   Temporality temporality = 7;
