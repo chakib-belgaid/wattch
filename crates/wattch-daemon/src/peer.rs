@@ -1,12 +1,12 @@
 //! Kernel-verified peer authentication for daemon sockets.
 //!
 //! RAPL-derived energy data is a documented side channel (PLATYPUS,
-//! CVE-2020-8694), so file permissions on the socket are not the only
-//! gate: the server also checks the connecting process's credentials as
-//! reported by the kernel (`SO_PEERCRED`) at accept() time. Non-Linux
-//! builds are development environments only (RAPL is Linux-only); they
-//! have no credential facility wired up and allow all peers, with a
-//! warning at startup.
+//! CVE-2020-8694), and macOS `powermetrics` runs as root, so file permissions
+//! on the socket are not the only gate: the server also checks the connecting
+//! process's credentials as reported by the kernel (`SO_PEERCRED` on Linux,
+//! `LOCAL_PEERCRED` / `LOCAL_PEERPID` on macOS) at accept() time. Other
+//! non-Linux/non-macOS platforms have no credential facility wired up and allow
+//! all peers, with a warning at startup.
 
 use std::io;
 use std::os::unix::net::UnixStream;
@@ -47,10 +47,9 @@ impl PeerPolicy {
 
 /// Read the peer's kernel-verified credentials.
 ///
-/// `Ok(None)` means the platform has no credential facility (non-Linux
-/// dev builds); the caller treats that as allow-all. An `Err` means the
-/// read failed on a platform that has one — callers must treat that as a
-/// denial, never as an allow.
+/// `Ok(None)` means the platform has no credential facility; the caller treats
+/// that as allow-all. An `Err` means the read failed on a platform that has
+/// one — callers must treat that as a denial, never as an allow.
 #[cfg(target_os = "linux")]
 pub fn peer_credentials(stream: &UnixStream) -> io::Result<Option<PeerCreds>> {
     let creds = nix::sys::socket::getsockopt(stream, nix::sys::socket::sockopt::PeerCredentials)
@@ -62,7 +61,19 @@ pub fn peer_credentials(stream: &UnixStream) -> io::Result<Option<PeerCreds>> {
     }))
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
+pub fn peer_credentials(stream: &UnixStream) -> io::Result<Option<PeerCreds>> {
+    let (uid, gid) = nix::unistd::getpeereid(stream).map_err(io::Error::from)?;
+    let pid = nix::sys::socket::getsockopt(stream, nix::sys::socket::sockopt::LocalPeerPid)
+        .map_err(io::Error::from)?;
+    Ok(Some(PeerCreds {
+        uid: uid.as_raw(),
+        gid: gid.as_raw(),
+        pid,
+    }))
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub fn peer_credentials(_stream: &UnixStream) -> io::Result<Option<PeerCreds>> {
     Ok(None)
 }
@@ -122,22 +133,23 @@ mod tests {
         assert_eq!(policy.allowed_gids, vec![8]);
     }
 
-    /// `UnixStream::pair` peers are this process, so SO_PEERCRED must report
-    /// our own euid and pid.
-    #[cfg(target_os = "linux")]
+    /// `UnixStream::pair` peers are this process, so kernel peer credentials
+    /// must report our own euid, egid, and pid.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn socketpair_reports_this_process_credentials() {
         let (a, _b) = UnixStream::pair().unwrap();
         let creds = peer_credentials(&a)
             .unwrap()
-            .expect("Linux always provides SO_PEERCRED");
+            .expect("Linux and macOS provide kernel peer credentials");
         assert_eq!(creds.uid, nix::unistd::geteuid().as_raw());
+        assert_eq!(creds.gid, nix::unistd::getegid().as_raw());
         assert_eq!(creds.pid, std::process::id() as i32);
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     #[test]
-    fn non_linux_reports_no_credential_facility() {
+    fn unsupported_platform_reports_no_credential_facility() {
         let (a, _b) = UnixStream::pair().unwrap();
         assert_eq!(peer_credentials(&a).unwrap(), None);
     }
