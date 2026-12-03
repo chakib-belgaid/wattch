@@ -50,6 +50,47 @@ def trapezoidal_joules(points: list[tuple[int, float]]) -> float:
     return total
 
 
+def _select_top_level_cumulative_domains(
+    descriptors: list[SourceDescriptor],
+) -> tuple[str, ...]:
+    """Select non-overlapping top-level cumulative energy source paths.
+
+    Excludes child zones whose ``parent_source_uid`` is also present in the
+    capture (e.g., RAPL ``core``/``dram`` under ``package``), avoids summing
+    duplicate MSR + MMIO RAPL driver namespaces for the same hardware, and
+    avoids summing a platform-wide ``PLATFORM_ENERGY`` (``psys``) zone on top
+    of ``CPU_PACKAGE_ENERGY`` zones.
+    """
+    cumulative = [
+        d
+        for d in descriptors
+        if d.temporality == "CUMULATIVE" and d.unit in _ENERGY_UNIT_TO_JOULES
+    ]
+    if not cumulative:
+        return ()
+
+    cumulative_uids = {d.source_uid for d in cumulative}
+    roots = [
+        d
+        for d in cumulative
+        if d.parent_source_uid is None or d.parent_source_uid not in cumulative_uids
+    ]
+    if not roots:
+        roots = cumulative
+
+    namespaces = {d.labels.get("driver_namespace") for d in roots}
+    if "intel-rapl" in namespaces and "intel-rapl-mmio" in namespaces:
+        roots = [
+            d for d in roots if d.labels.get("driver_namespace") != "intel-rapl-mmio"
+        ]
+
+    kinds = {d.kind for d in roots}
+    if "CPU_PACKAGE_ENERGY" in kinds and "PLATFORM_ENERGY" in kinds:
+        roots = [d for d in roots if d.kind != "PLATFORM_ENERGY"]
+
+    return tuple(dict.fromkeys(d.source_path for d in roots))
+
+
 @dataclass(frozen=True)
 class EnergySample:
     """Energy attributed to one tagged phase."""
@@ -60,16 +101,25 @@ class EnergySample:
     """Joules per energy domain (source_path) from cumulative counters."""
     estimated_energy: dict[str, float] = field(default_factory=dict)
     """Joules per domain integrated from instant power sources (estimates)."""
+    top_level_domains: tuple[str, ...] | None = None
+    """Non-overlapping cumulative domains summed by ``total_joules``."""
 
     @property
     def total_joules(self) -> float:
-        # This remains a convenience value for the pyJoules-compatible API.
-        # Research comparisons must use an explicit MeasurementBoundary so
-        # nested domains cannot be double counted. A meter exposing only
-        # legacy point-in-time instant power reports
-        # its integrated estimates here instead of an otherwise misleading
-        # zero. Interval-average sources use the offline analysis path.
+        # Convenience total for the pyJoules-compatible API. Nested child
+        # domains (such as RAPL core/dram under package) are excluded when
+        # topology metadata is known so they are never double counted.
+        # A meter exposing only legacy point-in-time instant power reports
+        # its integrated estimates here instead of a misleading zero.
+        # Interval-average sources (such as apple-powermetrics) require the
+        # offline interval-integration path and are not summed here.
         if self.energy:
+            if self.top_level_domains is not None:
+                return sum(
+                    self.energy[domain]
+                    for domain in self.top_level_domains
+                    if domain in self.energy
+                )
             return sum(self.energy.values())
         return sum(self.estimated_energy.values())
 
@@ -329,6 +379,9 @@ class EnergyMeter:
                     )
 
     def _build_trace(self) -> EnergyTrace:
+        top_level_domains = _select_top_level_cumulative_domains(
+            list(self._sources.values())
+        )
         samples: list[EnergySample] = []
         for begin, end in zip(self._markers, self._markers[1:]):
             energy: dict[str, float] = {}
@@ -359,6 +412,7 @@ class EnergyMeter:
                     duration_s=end.wall_s - begin.wall_s,
                     energy=energy,
                     estimated_energy=estimated,
+                    top_level_domains=top_level_domains,
                 )
             )
         return EnergyTrace(samples=tuple(samples))

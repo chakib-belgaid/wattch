@@ -115,14 +115,25 @@ def run_one(
 
         trace = meter.get_trace()
         energy: dict[str, float] = {}
+        has_cumulative = any(sample.energy for sample in trace)
+        has_estimated = any(sample.estimated_energy for sample in trace)
+        if not has_cumulative and not has_estimated:
+            result.status = STATUS_ERROR
+            result.error = (
+                "daemon exposed no cumulative or instant energy measurements "
+                "supported by EnergyMeter (INTERVAL_AVERAGE sources such as "
+                "apple-powermetrics require offline interval integration)"
+            )
+            return result
         for sample in trace:
-            for domain, joules in sample.energy.items():
+            source_map = sample.energy if has_cumulative else sample.estimated_energy
+            for domain, joules in source_map.items():
                 energy[domain] = energy.get(domain, 0.0) + joules
         result.runs.append(
             RunMeasurement(
                 wall_time_s=sum(s.duration_s for s in trace),
                 energy_joules=energy,
-                total_joules=sum(energy.values()),
+                total_joules=trace.total_joules,
             )
         )
 

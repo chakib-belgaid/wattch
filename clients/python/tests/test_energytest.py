@@ -47,6 +47,10 @@ class TestRunner:
         assert by_name["energy_test_by_name"].status == "passed"
         assert by_name["energy_test_by_name"].total_joules > 0
         assert by_name["energy_test_by_name"].energy_joules["cpu/package/0/energy"] > 0
+        assert by_name["energy_test_by_name"].energy_joules["cpu/package/0/dram/energy"] > 0
+        assert by_name["energy_test_by_name"].total_joules == (
+            by_name["energy_test_by_name"].energy_joules["cpu/package/0/energy"]
+        )
         assert by_name["energy_test_by_name"].wall_time_s > 0
 
         assert by_name["decorated_within_budget"].status == "passed"
@@ -83,6 +87,71 @@ class TestRunner:
         )
         assert len(results[0].runs) == 3
         assert results[0].repeats == 3
+
+    def test_instant_power_only_backend_uses_estimated_energy(self):
+        from conftest import FakeDaemon, GPU_DESCRIPTOR
+
+        daemon = FakeDaemon(
+            descriptors=[GPU_DESCRIPTOR],
+            value_fn=lambda _tick: [(3, {"type": "f64", "value": 10.0})],
+        )
+        try:
+            tests, _ = discover_tests(SUITE)
+            target = [t for t in tests if t.name == "energy_test_by_name"]
+            results = run_tests(target, socket_path=daemon.socket_path, interval_ms=5)
+            assert results[0].status == "passed"
+            assert results[0].total_joules > 0
+            assert results[0].energy_joules["gpu/0/power"] > 0
+        finally:
+            daemon.close()
+
+    def test_interval_average_only_backend_errors_instead_of_zero_passing(self):
+        from conftest import FakeDaemon, MICROJOULE_DESCRIPTOR
+
+        duration_desc = {
+            **MICROJOULE_DESCRIPTOR,
+            "local_source_id": 10,
+            "source_uid": "powermetrics://mac/interval_ns",
+            "backend": "apple-powermetrics",
+            "kind": "SAMPLE_INTERVAL_DURATION",
+            "unit": "NANOSECOND",
+            "temporality": "DELTA",
+            "evidence_class": "TOOL_DERIVED_ESTIMATE",
+            "source_path": "apple/powermetrics/sample_interval_ns",
+            "max_value": None,
+            "labels": {},
+        }
+        cpu_avg_desc = {
+            **MICROJOULE_DESCRIPTOR,
+            "local_source_id": 11,
+            "source_uid": "powermetrics://mac/cpu_power",
+            "backend": "apple-powermetrics",
+            "kind": "CPU_POWER",
+            "unit": "MILLIWATT",
+            "temporality": "INTERVAL_AVERAGE",
+            "evidence_class": "TOOL_DERIVED_ESTIMATE",
+            "source_path": "apple/powermetrics/cpu_power",
+            "max_value": None,
+            "labels": {
+                "wattch.interval_duration_source_uid": "powermetrics://mac/interval_ns",
+                "wattch.interval_anchor": "ENDS_AT_DAEMON_RECEIPT_TIMESTAMP",
+            },
+        }
+        daemon = FakeDaemon(
+            descriptors=[duration_desc, cpu_avg_desc],
+            value_fn=lambda _tick: [
+                (10, {"type": "i64", "value": 10_000_000}),
+                (11, {"type": "f64", "value": 2500.0}),
+            ],
+        )
+        try:
+            tests, _ = discover_tests(SUITE)
+            target = [t for t in tests if t.name == "decorated_over_budget"]
+            results = run_tests(target, socket_path=daemon.socket_path, interval_ms=5)
+            assert results[0].status == "error"
+            assert "INTERVAL_AVERAGE" in (results[0].error or "")
+        finally:
+            daemon.close()
 
 
 class TestCli:
