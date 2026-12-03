@@ -102,6 +102,61 @@ class TestEnergyMeter:
             assert meter._instant_joules[3] > 0
         meter.stop()
 
+    def test_total_joules_excludes_nested_child_domains(self, fake_daemon):
+        with EnergyMeter(fake_daemon.socket_path, interval_ms=5) as meter:
+            time.sleep(0.04)
+        sample = meter.get_trace()[0]
+        assert sample.energy["cpu/package/0/energy"] > 0
+        assert sample.energy["cpu/package/0/dram/energy"] > 0
+        # DRAM is a child of package-0 and must not be double-counted in total_joules.
+        assert sample.total_joules == pytest.approx(
+            sample.energy["cpu/package/0/energy"]
+        )
+
+    def test_top_level_selection_avoids_duplicate_rapl_namespaces_and_psys(self):
+        from pywattch._messages import SourceDescriptor
+        from pywattch.meter import _select_top_level_cumulative_domains
+
+        def desc(uid, path, kind, parent=None, namespace="intel-rapl"):
+            return SourceDescriptor(
+                local_source_id=1,
+                source_uid=uid,
+                node_id="n",
+                backend="linux-rapl",
+                kind=kind,
+                unit="MICROJOULE",
+                temporality="CUMULATIVE",
+                evidence_class="RAW_HARDWARE_COUNTER",
+                source_path=path,
+                parent_source_uid=parent,
+                clock_domain="monotonic",
+                sampling_mode="POLLED",
+                nominal_period_ns=None,
+                max_value=262_143_328_850.0,
+                resolution=1.0,
+                labels={"driver_namespace": namespace},
+            )
+
+        selected = _select_top_level_cumulative_domains(
+            [
+                desc("rapl://n/intel-rapl:0", "powercap/intel-rapl/0/energy", "CPU_PACKAGE_ENERGY"),
+                desc(
+                    "rapl://n/intel-rapl:0:0",
+                    "powercap/intel-rapl/0/0/energy",
+                    "CPU_CORE_ENERGY",
+                    parent="rapl://n/intel-rapl:0",
+                ),
+                desc("rapl://n/intel-rapl:1", "powercap/intel-rapl/1/energy", "PLATFORM_ENERGY"),
+                desc(
+                    "rapl://n/intel-rapl-mmio:0",
+                    "powercap/intel-rapl-mmio/0/energy",
+                    "CPU_PACKAGE_ENERGY",
+                    namespace="intel-rapl-mmio",
+                ),
+            ]
+        )
+        assert selected == ("powercap/intel-rapl/0/energy",)
+
 
 class TestDecoratorAndContext:
     def test_measure_energy_decorator_invokes_handler(self, fake_daemon):
