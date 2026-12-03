@@ -282,9 +282,13 @@ labels
 | `NANOSECOND` | duration |
 | `PERCENT`, `COUNTER`, `HERTZ`, `CELSIUS`, `BYTE`, `UNKNOWN` | percent, count, frequency, temperature, bytes, unspecified |
 
-A unit names what the stored number means. Daemons never rescale a value to a
-more convenient unit; `JOULE_2_NEG_32` lets a kernel-scaled count remain unchanged.
-Offline conversion multiplies by 2^-32; binary64 is exact for counts below 2^53.
+A unit names what the stored number means. Energy and power backends never
+rescale hardware counts to a more convenient unit; `JOULE_2_NEG_32` lets a
+kernel-scaled perf RAPL count remain unchanged (offline conversion multiplies by
+`2^-32`; binary64 is exact for counts below `2^53`). For raw Linux OS telemetry
+(`linux-os`), fixed SI unit normalizations from sysfs/procfs (such as kHz→Hz,
+µs→ns, and m°C→°C) are documented in `docs/powerd.md` and declared via
+descriptor labels so the stored value always matches `descriptor.unit`.
 Older clients that reject unknown enum values need updating before using this unit.
 
 ## Source hierarchy
