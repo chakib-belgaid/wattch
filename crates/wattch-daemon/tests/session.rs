@@ -1772,9 +1772,8 @@ fn activated_listener_serves_and_socket_survives_shutdown() {
     let _ = std::fs::remove_file(&socket_path);
 }
 
-/// Linux-only: on non-Linux dev builds there are no peer credentials, so
-/// there is nothing to deny (the server allows all peers by design there).
-#[cfg(target_os = "linux")]
+/// Enabled on platforms with kernel peer credentials (Linux and macOS).
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn deny_all_policy_rejects_with_access_denied() {
     let socket_path = std::env::temp_dir().join(format!(

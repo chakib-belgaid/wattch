@@ -277,10 +277,11 @@ where
 
             let listener = UnixListener::bind(&path)?;
             // energy_uj-derived samples are a documented side channel
-            // (PLATYPUS, CVE-2020-8694); the socket must not be group/world
-            // writable, and the owned parent directory (mode 0750, set
-            // above) is the TOCTOU mitigation for the stale-socket probe
-            // above.
+            // (PLATYPUS, CVE-2020-8694); the socket is mode 0660 (owner +
+            // owning group only, never world-accessible), paired with
+            // kernel-verified peer credentials on accept, and the owned parent
+            // directory (mode 0750, set above) mitigates TOCTOU on the
+            // stale-socket probe.
             fs::set_permissions(&path, Permissions::from_mode(0o660))?;
             (listener, path, true)
         }
@@ -312,10 +313,10 @@ where
         limits.max_active_captures_per_uid,
     );
     let daemon_clock = Arc::new(DaemonClock::new());
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     warn!(
         "peer authentication unavailable on this platform; \
-         dev builds only — production target is Linux"
+         dev builds only — production targets are Linux and macOS"
     );
 
     let accept_thread = thread::spawn(move || {
