@@ -8,7 +8,7 @@ use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::mpsc::{self, RecvTimeoutError, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -759,7 +759,6 @@ fn run_capture(
     event_reads: bool,
     min_event_read_interval: Duration,
 ) -> Result<CaptureEnd, WireError> {
-    let stop_flag = AtomicBool::new(false);
     // Tracked outside the producer closure so a normal StopCapture ack reports
     // only batches whose writes completed. Producer failure tears down the
     // connection instead of emitting a misleading partial acknowledgement.
@@ -770,11 +769,9 @@ fn run_capture(
     let capture_deadline = Instant::now()
         .checked_add(max_capture_duration)
         .ok_or_else(|| WireError::Io(io::Error::other("capture deadline is too large")))?;
-    // Only the reader holds a sender, and only when the capture asked for
-    // event reads. Otherwise the channel is disconnected from the start and
-    // the producer sleeps between periodic reads as it always has.
-    let (event_read_sender, event_read_requests) = mpsc::channel::<EventReadRequest>();
-    let event_read_sender = event_reads.then_some(event_read_sender);
+    // One command channel wakes the producer immediately on StopCapture or
+    // (when opted in) RecordEvent, eliminating intermediate polling slices.
+    let (command_sender, command_receiver) = mpsc::channel::<ProducerCommand>();
 
     thread::scope(|scope| {
         let producer = scope.spawn(|| -> Result<(), WireError> {
@@ -797,7 +794,7 @@ fn run_capture(
                     };
                     // The receiver moves into the producer, so it and every
                     // request still queued in it drop when the producer ends.
-                    producer.run(interval, &stop_flag, event_read_requests)
+                    producer.run(interval, command_receiver)
                 },
             ));
             match result {
@@ -855,7 +852,11 @@ fn run_capture(
                     // The receipt stamp comes first; an event read, when the
                     // capture asked for them, starts after it.
                     let monotonic_ns = daemon_clock.now_ns();
-                    let read = event_read_sender.as_ref().and_then(request_event_read);
+                    let read = if event_reads {
+                        request_event_read(&command_sender)
+                    } else {
+                        None
+                    };
                     let event = Event {
                         event_id: request.event_id.clone(),
                         run_id: run_id.to_string(),
@@ -908,7 +909,8 @@ fn run_capture(
                 Err(_) => break Some(CaptureEnd::Disconnected),
             }
         };
-        stop_flag.store(true, Ordering::SeqCst);
+        let _ = command_sender.send(ProducerCommand::Stop);
+        drop(command_sender);
         if capture_write_error.is_some() {
             shutdown_capture_writer(writer.as_ref());
         }
@@ -933,6 +935,12 @@ fn run_capture(
     })
 }
 
+/// Control messages delivered from the capture reader to the producer thread.
+enum ProducerCommand {
+    EventRead(EventReadRequest),
+    Stop,
+}
+
 /// The reader's request that the producer read the sources for an event.
 /// Once sent, the producer is the only holder of `reply`: if it ends or
 /// panics before answering, `reply` is dropped and the waiting reader's
@@ -943,10 +951,12 @@ struct EventReadRequest {
 
 /// Ask the producer for an event read and wait for its answer. `None` when
 /// the read was skipped for spacing or the producer has ended.
-fn request_event_read(requests: &mpsc::Sender<EventReadRequest>) -> Option<EventRead> {
+fn request_event_read(commands: &mpsc::Sender<ProducerCommand>) -> Option<EventRead> {
     let (reply, answer) = mpsc::channel();
-    // A failed send returns the request, which drops `reply` with it.
-    requests.send(EventReadRequest { reply }).ok()?;
+    // A failed send returns the command, which drops `reply` with it.
+    commands
+        .send(ProducerCommand::EventRead(EventReadRequest { reply }))
+        .ok()?;
     answer.recv().ok().flatten()
 }
 
@@ -972,49 +982,44 @@ struct RawBatchProducer<'a> {
 }
 
 impl RawBatchProducer<'_> {
-    /// Read every `interval` until the reader raises `stop_flag`. Between
-    /// periodic reads, wait in slices of at most 20 ms so StopCapture latency
-    /// stays low even with long intervals, and serve each event-read request
-    /// as soon as it arrives. `requests` is owned here: when the producer
-    /// returns or panics, it drops with every reply sender still queued.
+    /// Read every `interval` until the reader sends `ProducerCommand::Stop` or
+    /// drops its sender. Blocks directly on `commands.recv_timeout(remaining)`
+    /// with zero intermediate polling wake-ups between scheduled reads, while
+    /// waking immediately on `Stop` or an `EventRead` request.
     fn run(
         mut self,
         interval: Duration,
-        stop_flag: &AtomicBool,
-        requests: mpsc::Receiver<EventReadRequest>,
+        commands: mpsc::Receiver<ProducerCommand>,
     ) -> Result<(), WireError> {
         loop {
-            if stop_flag.load(Ordering::SeqCst) {
-                return Ok(());
+            match commands.try_recv() {
+                Ok(ProducerCommand::Stop) | Err(TryRecvError::Disconnected) => return Ok(()),
+                Ok(ProducerCommand::EventRead(request)) => {
+                    self.serve_event_read(request)?;
+                    continue;
+                }
+                Err(TryRecvError::Empty) => {}
             }
             self.read_and_write_batch()?;
 
-            let mut remaining = interval;
-            while !remaining.is_zero() {
-                if stop_flag.load(Ordering::SeqCst) {
-                    return Ok(());
-                }
-                let slice = remaining.min(Duration::from_millis(20));
-                let slice_start = Instant::now();
-                match requests.recv_timeout(slice) {
-                    Ok(request) => {
+            let mut next_periodic = Instant::now() + interval;
+            while let Some(remaining) = next_periodic.checked_duration_since(Instant::now()) {
+                match commands.recv_timeout(remaining) {
+                    Ok(ProducerCommand::EventRead(request)) => {
                         let granted = self.serve_event_read(request)?;
-                        remaining = remaining.saturating_sub(slice_start.elapsed());
                         if granted {
-                            // The next periodic read keeps the minimum
-                            // spacing from this event read.
-                            remaining = remaining.max(self.min_event_read_interval);
+                            // The next periodic read keeps the minimum spacing
+                            // from this event read.
+                            let min_next = Instant::now() + self.min_event_read_interval;
+                            if min_next > next_periodic {
+                                next_periodic = min_next;
+                            }
                         }
                     }
-                    Err(RecvTimeoutError::Timeout) => {
-                        remaining = remaining.saturating_sub(slice_start.elapsed());
+                    Ok(ProducerCommand::Stop) | Err(RecvTimeoutError::Disconnected) => {
+                        return Ok(());
                     }
-                    // Event reads are off: the reader holds no sender. Wait
-                    // exactly as captures without event reads always have.
-                    Err(RecvTimeoutError::Disconnected) => {
-                        thread::sleep(slice);
-                        remaining -= slice;
-                    }
+                    Err(RecvTimeoutError::Timeout) => break,
                 }
             }
         }

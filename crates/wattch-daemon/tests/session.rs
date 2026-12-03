@@ -1821,3 +1821,52 @@ fn deny_all_policy_rejects_with_access_denied() {
     // the accept() to fire; rejection happens after accept.
     handle.shutdown();
 }
+
+#[test]
+fn stop_capture_wakes_long_interval_producer_immediately() {
+    let (handle, socket_path) = start_server("long-interval-stop");
+    let mut stream = UnixStream::connect(&socket_path).unwrap();
+    hello(&mut stream);
+
+    write_message(
+        &mut stream,
+        &Message::StartCapture(StartCapture {
+            run_id: "long-interval".to_string(),
+            interval_ms: 60_000,
+            source_ids: vec![],
+            event_reads: false,
+        }),
+    )
+    .unwrap();
+    assert!(matches!(
+        read_message(&mut stream).unwrap(),
+        Message::StartCaptureAck(_)
+    ));
+    // Consume the opening batch so the producer enters its 60 s wait.
+    assert!(matches!(
+        read_message(&mut stream).unwrap(),
+        Message::RawSampleBatch(_)
+    ));
+
+    let stop_started = Instant::now();
+    write_message(
+        &mut stream,
+        &Message::StopCapture(StopCapture {
+            run_id: "long-interval".to_string(),
+        }),
+    )
+    .unwrap();
+    match read_message(&mut stream).unwrap() {
+        Message::StopCaptureAck(ack) => {
+            assert_eq!(ack.run_id, "long-interval");
+            assert_eq!(ack.batches_sent, 1);
+        }
+        other => panic!("expected StopCaptureAck, got {other:?}"),
+    }
+    assert!(
+        stop_started.elapsed() < Duration::from_millis(250),
+        "StopCapture took {:?} on a 60 s interval capture",
+        stop_started.elapsed()
+    );
+    handle.shutdown();
+}
