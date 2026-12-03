@@ -21,7 +21,7 @@ What did this software version cause the system to do?
 
 That covers direct energy and runtime, and over time wakeups, C-state behaviour, scheduling effects, idle recovery, and AI-specific spans such as requests, tokens, tool calls and agent steps.
 
-> **Status: v0.1, early.** The protocol, the RAPL (powercap) and synthetic backends, the CLI and the Python client work end to end. APIs and the wire format may still change.
+> **Status: v0.2.1, active development.** Protocol v0.2.1 (with daemon-stamped events and opt-in event-time reads), the `linux-rapl`, `linux-perf-rapl`, `apple-powermetrics`, Linux OS telemetry, and `synthetic` backends, the `wattch` CLI (`sources`, `capture`, `run`, `inspect`, `validate`), `wattch-mcp`, and `pywattch` work end to end. APIs and the wire format may still change before v1.0.
 
 ## Why a daemon?
 
@@ -103,23 +103,24 @@ cargo run -p wattch-testd -- --scenario examples/scenarios/laptop_cpu_gpu_nested
 
 **Raw evidence first.** Every sample belongs to a source descriptor that says what the value means (unit, counter vs. instant, hierarchy, wrap range). Traces are written as replayable artifacts, so analysis can be re-run later.
 
-**Protocol first.** Protocol v0.1 runs over local Unix sockets (binary frames, JSON payloads). Rules and invariants: [docs/protocol-v0.md](docs/protocol-v0.md); schema draft: [proto/wattch/v0/wattch.proto](proto/wattch/v0/wattch.proto); rationale: [docs/decisions/0001-protocol-first.md](docs/decisions/0001-protocol-first.md).
+**Protocol first.** Protocol v0.2.1 runs over local Unix sockets (binary frames, JSON payloads, daemon-stamped events, opt-in event reads, and v0.1 trace readability). Rules and invariants: [docs/protocol-v0.md](docs/protocol-v0.md); schema draft: [proto/wattch/v0/wattch.proto](proto/wattch/v0/wattch.proto); rationale: [docs/decisions/0001-protocol-first.md](docs/decisions/0001-protocol-first.md) and [docs/decisions/0002-perf-rapl-and-fixed-point-unit.md](docs/decisions/0002-perf-rapl-and-fixed-point-unit.md).
 
 ## Repository layout
 
 ```text
 crates/wattch-core       domain model: sources, units, evidence classes, samples, manifests, validation
-crates/wattch-protocol   frame envelope, typed v0.1 messages, stream helpers
-crates/wattch-daemon     shared daemon runtime: socket server, sessions, batching, peer checks
-crates/wattch-powerd     powermeter daemon: linux-rapl (powercap sysfs) and synthetic backends
+crates/wattch-protocol   frame envelope, typed v0.2.1 messages, v0.1 trace decoding, stream helpers
+crates/wattch-daemon     shared daemon runtime: socket server, sessions, event reads, batching, peer checks
+crates/wattch-powerd     powermeter daemon: linux-rapl, linux-perf-rapl, apple-powermetrics, linux-os, synthetic
 crates/wattch-testd      deterministic daemon serving scenario files
-crates/wattch-cli        `wattch` CLI: sources, capture, inspect, validate, version
+crates/wattch-cli        `wattch` CLI: sources, capture, run, inspect, validate, version
+crates/wattch-mcp        unprivileged MCP stdio adapter for local coding agents (see docs/mcp.md)
 
 clients/python           pywattch: client, pyJoules-style API, handlers, profiler, energy tests
 editors/vscode-energy-tests   VSCode extension
-packaging/               systemd service + socket units for wattch-powerd
+packaging/               systemd service + socket units and RAPL fixture for wattch-powerd
 examples/                scenarios, demo energy tests, benchmark specs
-docs/                    protocol, daemon, energy tests, architecture, decisions
+docs/                    protocol, daemon, MCP, energy tests, architecture, decisions
 ```
 
 ## Not yet
@@ -127,8 +128,8 @@ docs/                    protocol, daemon, energy tests, architecture, decisions
 ```text
 GPU / NPU acquisition (NVML and others)
 PowerAPI / HWPC Sensor adapters
-impact scoring and benchmark statistics
-MCP server, HTML reports, cluster coordination
+impact estimator daemon (`wattch-impactd`) and benchmark statistics
+HTML reports, cluster coordination
 ```
 
 ## Lineage

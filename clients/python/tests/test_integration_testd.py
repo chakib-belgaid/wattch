@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from pywattch import EnergyMeter, WattchClient
+from pywattch import EnergyMeter, RawSampleBatch, WattchClient
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 TESTD = REPO_ROOT / "target" / "debug" / "wattch-testd"
@@ -67,3 +67,27 @@ def test_energy_meter_against_rust_daemon(testd):
     # The scenario's package counter ramps 0.42 J per tick, so energy is
     # strictly positive over any window.
     assert trace[0].energy["cpu/package/0/energy"] > 0
+
+
+def test_event_reads_tie_a_batch_to_the_event(testd):
+    with WattchClient(testd) as client:
+        # A long interval keeps periodic reads away from the event: an event
+        # within the daemon's minimum read spacing (10 ms) of the capture's
+        # previous read, periodic or event, is stamped without a read.
+        ack = client.start_capture("run-event-read", interval_ms=1000, event_reads=True)
+        assert ack.event_reads
+        opening = client.read_batch()
+        assert isinstance(opening, RawSampleBatch)
+        time.sleep(0.03)  # past the 10 ms spacing after the opening read
+        # The read batch is written before the event's EventBatch, so it is
+        # already buffered when record_event returns.
+        event = client.record_event("run-event-read", "e1", "TARGET_SPAWN").event
+        assert event.read is not None
+        assert event.read.read_start_ns <= event.read.read_end_ns
+        seen = []
+        for _ in range(200):
+            seen.append(client.read_batch().batch_sequence_no)
+            if seen[-1] == event.read.batch_sequence_no:
+                break
+        client.stop_capture("run-event-read")
+    assert event.read.batch_sequence_no in seen

@@ -8,12 +8,22 @@ from pywattch import (
     WattchProtocolError,
 )
 from pywattch import client as client_module
-from pywattch._messages import HelloResponse, RawSample, RawSampleBatch, StartCaptureAck
+from pywattch._messages import (
+    Event,
+    EventBatch,
+    EventRead,
+    HelloResponse,
+    RawSample,
+    RawSampleBatch,
+    StartCaptureAck,
+)
 
 
 def test_hello_exposes_sources(fake_daemon):
     with WattchClient(fake_daemon.socket_path) as client:
         assert client.node_id == "fake-node"
+        assert client.protocol_version == "0.2.0"
+        assert client.clock_instance_id == "fake-clock-instance"
         assert client.hello.daemon_name == "fake-daemon"
         paths = [s.source_path for s in client.sources]
         assert paths == [
@@ -25,6 +35,14 @@ def test_hello_exposes_sources(fake_daemon):
         assert package.unit == "MICROJOULE"
         assert package.temporality == "CUMULATIVE"
         assert package.max_value == 1_000_000.0
+
+
+def test_live_protocol_accepts_patch_compatible_versions():
+    assert client_module._compatible_protocol_version("0.2.0")
+    assert client_module._compatible_protocol_version("0.2.99")
+    assert not client_module._compatible_protocol_version("0.1.99")
+    assert not client_module._compatible_protocol_version("0.3.0")
+    assert not client_module._compatible_protocol_version("garbage")
 
 
 def test_capture_returns_batches_with_monotonic_sequences(fake_daemon):
@@ -112,9 +130,10 @@ def test_start_capture_with_wrong_message_type_raises_protocol_error(fake_daemon
         bogus = HelloResponse(
             daemon_name="x",
             daemon_version="0",
-            protocol_version="0.1.0",
+            protocol_version="0.2.0",
             node_id="fake-node",
             sources=(),
+            clock_instance_id="clock-x",
         )
         monkeypatch.setattr(client_module, "decode_payload", lambda kind, payload: bogus)
         with pytest.raises(WattchProtocolError, match="StartCaptureAck"):
@@ -185,3 +204,101 @@ def test_run_id_and_post_stop_drain_are_bounded(fake_daemon):
         client.start_capture("bounded-drain", interval_ms=5)
         with pytest.raises(WattchProtocolError, match="drain limit"):
             client.stop_capture("bounded-drain", max_drained_batches=0)
+
+
+def test_record_event_preserves_raw_batches_and_authoritative_event_batch(fake_daemon):
+    with WattchClient(fake_daemon.socket_path) as client:
+        client.start_capture("event-run", interval_ms=5)
+        ack = client.record_event(
+            "event-run",
+            "target-exec",
+            "TARGET_EXEC",
+            {"program": "p1"},
+        )
+        assert ack.event.event_id == "target-exec"
+        assert ack.event.run_id == "event-run"
+        assert ack.event.node_id == "fake-node"
+        assert ack.event.kind == "TARGET_EXEC"
+        assert ack.event.labels == {"program": "p1"}
+
+        event_batches = client.take_event_batches()
+        assert len(event_batches) == 1
+        assert event_batches[0].events == (ack.event,)
+
+        message = client.read_batch()
+        assert isinstance(message, RawSampleBatch)
+        client.stop_capture("event-run")
+
+
+def test_callback_capture_dispatches_events_before_record_ack(fake_daemon):
+    raw_batches: list[RawSampleBatch] = []
+    event_batches: list[EventBatch] = []
+    with WattchClient(fake_daemon.socket_path) as client:
+        client.start_capture(
+            "callback-run",
+            interval_ms=5,
+            on_raw_batch=raw_batches.append,
+            on_event_batch=event_batches.append,
+        )
+        ack = client.record_event(
+            "callback-run", "spawn", "TARGET_SPAWN", {"arm": "C1"}
+        )
+        assert event_batches
+        assert event_batches[-1].events == (ack.event,)
+        stop_ack, drained = client.stop_capture("callback-run")
+
+    assert drained == []
+    assert raw_batches
+    assert stop_ack.batches_sent == len(raw_batches)
+    assert stop_ack.samples_sent == sum(len(batch.samples) for batch in raw_batches)
+
+
+def test_fixed_point_joule_unit_scales_exactly():
+    from pywattch.meter import _ENERGY_UNIT_TO_JOULES
+
+    assert _ENERGY_UNIT_TO_JOULES["JOULE_2_NEG_32"] == 2.0 ** -32
+    assert 65536 * _ENERGY_UNIT_TO_JOULES["JOULE_2_NEG_32"] == 2.0 ** -16
+
+
+def test_backwards_count_without_max_value_is_an_error():
+    from pywattch.meter import cumulative_delta
+    from pywattch.errors import WattchError
+
+    with pytest.raises(WattchError, match="went backwards"):
+        cumulative_delta(4294967296.0, 4294000000.0, None)
+
+
+def test_start_capture_reports_ungranted_event_reads(fake_daemon):
+    # The fake daemon answers a 0.2.0-shaped ack: no "event_reads" key.
+    with WattchClient(fake_daemon.socket_path) as client:
+        ack = client.start_capture("no-reads", interval_ms=5, event_reads=True)
+        assert ack.event_reads is False
+        event = client.record_event("no-reads", "e1", "TARGET_SPAWN").event
+        assert event.read is None
+        client.stop_capture("no-reads")
+
+
+def test_event_read_with_out_of_order_or_negative_stamps_is_rejected(fake_daemon):
+    with WattchClient(fake_daemon.socket_path) as client:
+        client.start_capture("read-run", interval_ms=5)
+
+        def batch_with(read: EventRead) -> EventBatch:
+            event = Event(
+                event_id="e1",
+                run_id="read-run",
+                node_id=client.node_id,
+                monotonic_ns=100,
+                kind="TARGET_SPAWN",
+                read=read,
+            )
+            return EventBatch("read-run", client.node_id, 0, (event,))
+
+        # The read starts before the event's stamp, or ends before it starts.
+        for read in (EventRead(3, 90, 130), EventRead(3, 120, 110)):
+            with pytest.raises(WattchProtocolError, match="out of order"):
+                client._validate_event_batch(batch_with(read))
+        with pytest.raises(WattchProtocolError, match="unsigned 64-bit"):
+            client._validate_event_batch(batch_with(EventRead(3, -1, 130)))
+
+        client._validate_event_batch(batch_with(EventRead(3, 100, 130)))
+        client.stop_capture("read-run")

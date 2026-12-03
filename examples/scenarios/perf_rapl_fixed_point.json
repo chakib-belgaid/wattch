@@ -1,0 +1,59 @@
+{
+  "scenario_id": "perf_rapl_fixed_point_v0",
+  "run_id": "run-det-perf-001",
+  "node_id": "local-dev",
+  "tick_ns": 10000000,
+  "ticks": 10,
+  "sources": [
+    {
+      "local_source_id": 1,
+      "source_uid": "det://local-dev/perf/power/0/energy-pkg",
+      "node_id": "local-dev",
+      "backend": "deterministic",
+      "kind": "CPU_PACKAGE_ENERGY",
+      "unit": "JOULE_2_NEG_32",
+      "temporality": "CUMULATIVE",
+      "evidence_class": "RAW_HARDWARE_COUNTER",
+      "source_path": "perf/power/0/energy-pkg",
+      "parent_source_uid": null,
+      "clock_domain": "monotonic",
+      "sampling_mode": "SYNTHETIC",
+      "nominal_period_ns": 10000000,
+      "max_value": null,
+      "resolution": 65536.0,
+      "labels": {
+        "pmu": "power",
+        "event": "energy-pkg"
+      },
+      "behavior": {
+        "start": 4294967296.0,
+        "step_per_tick": 262144.0
+      }
+    },
+    {
+      "local_source_id": 2,
+      "source_uid": "det://local-dev/perf/power/0/energy-ram",
+      "node_id": "local-dev",
+      "backend": "deterministic",
+      "kind": "DRAM_ENERGY",
+      "unit": "JOULE_2_NEG_32",
+      "temporality": "CUMULATIVE",
+      "evidence_class": "RAW_HARDWARE_COUNTER",
+      "source_path": "perf/power/0/energy-ram",
+      "parent_source_uid": "det://local-dev/perf/power/0/energy-pkg",
+      "clock_domain": "monotonic",
+      "sampling_mode": "SYNTHETIC",
+      "nominal_period_ns": 10000000,
+      "max_value": null,
+      "resolution": 65536.0,
+      "labels": {
+        "pmu": "power",
+        "event": "energy-ram"
+      },
+      "behavior": {
+        "start": 65536.0,
+        "step_per_tick": 65536.0
+      }
+    }
+  ]
+}

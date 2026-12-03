@@ -1,5 +1,10 @@
 use crate::error::{Error, Result};
-use crate::model::{RawSampleBatch, SourceDescriptor};
+use crate::model::{
+    RawSampleBatch, SourceDescriptor, SourceKind, Temporality, Unit,
+    INTERVAL_AFFINE_NATIVE_TO_DAEMON_RECEIPTS_V1, INTERVAL_AFFINE_NATIVE_TO_DAEMON_RECEIPTS_V2,
+    INTERVAL_ANCHOR_LABEL, INTERVAL_DURATION_SOURCE_UID_LABEL,
+    INTERVAL_ENDS_AT_DAEMON_RECEIPT_TIMESTAMP, INTERVAL_TIMELINE_RECONSTRUCTION_LABEL,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub fn validate_source_descriptor(desc: &SourceDescriptor) -> Result<()> {
@@ -18,6 +23,67 @@ pub fn validate_source_descriptor(desc: &SourceDescriptor) -> Result<()> {
     if desc.clock_domain.trim().is_empty() {
         return Err(Error::MissingField("clock_domain"));
     }
+    if desc.temporality == Temporality::IntervalAverage {
+        let duration_uid = desc
+            .labels
+            .get(INTERVAL_DURATION_SOURCE_UID_LABEL)
+            .map(String::as_str)
+            .unwrap_or_default();
+        if duration_uid.trim().is_empty() {
+            return Err(Error::InvalidSourceDescriptor {
+                source_uid: desc.source_uid.clone(),
+                reason: format!(
+                    "INTERVAL_AVERAGE requires descriptor label {INTERVAL_DURATION_SOURCE_UID_LABEL:?}"
+                ),
+            });
+        }
+        if desc.labels.get(INTERVAL_ANCHOR_LABEL).map(String::as_str)
+            != Some(INTERVAL_ENDS_AT_DAEMON_RECEIPT_TIMESTAMP)
+        {
+            return Err(Error::InvalidSourceDescriptor {
+                source_uid: desc.source_uid.clone(),
+                reason: format!(
+                    "INTERVAL_AVERAGE requires {INTERVAL_ANCHOR_LABEL:?}={INTERVAL_ENDS_AT_DAEMON_RECEIPT_TIMESTAMP:?}"
+                ),
+            });
+        }
+        if let Some(reconstruction) = desc
+            .labels
+            .get(INTERVAL_TIMELINE_RECONSTRUCTION_LABEL)
+            .map(String::as_str)
+        {
+            if !matches!(
+                reconstruction,
+                INTERVAL_AFFINE_NATIVE_TO_DAEMON_RECEIPTS_V1
+                    | INTERVAL_AFFINE_NATIVE_TO_DAEMON_RECEIPTS_V2
+            ) {
+                return Err(Error::InvalidSourceDescriptor {
+                    source_uid: desc.source_uid.clone(),
+                    reason: format!(
+                        "INTERVAL_AVERAGE uses unsupported {INTERVAL_TIMELINE_RECONSTRUCTION_LABEL:?}={reconstruction:?}"
+                    ),
+                });
+            }
+        }
+    } else if desc.labels.contains_key(INTERVAL_DURATION_SOURCE_UID_LABEL)
+        || desc.labels.contains_key(INTERVAL_ANCHOR_LABEL)
+        || desc
+            .labels
+            .contains_key(INTERVAL_TIMELINE_RECONSTRUCTION_LABEL)
+    {
+        return Err(Error::InvalidSourceDescriptor {
+            source_uid: desc.source_uid.clone(),
+            reason: "only INTERVAL_AVERAGE sources may declare interval linkage labels".to_string(),
+        });
+    }
+    if desc.kind == SourceKind::SampleIntervalDuration
+        && (desc.unit != Unit::Nanosecond || desc.temporality != Temporality::Delta)
+    {
+        return Err(Error::InvalidSourceDescriptor {
+            source_uid: desc.source_uid.clone(),
+            reason: "SAMPLE_INTERVAL_DURATION must use NANOSECOND and DELTA".to_string(),
+        });
+    }
     Ok(())
 }
 
@@ -33,6 +99,52 @@ pub fn validate_source_set(sources: &[SourceDescriptor]) -> Result<()> {
         }
         if !uids.insert(desc.source_uid.clone()) {
             return Err(Error::DuplicateSourceUid(desc.source_uid.clone()));
+        }
+    }
+
+    let by_uid = sources
+        .iter()
+        .map(|source| (source.source_uid.as_str(), source))
+        .collect::<BTreeMap<_, _>>();
+    for source in sources {
+        if source.temporality != Temporality::IntervalAverage {
+            continue;
+        }
+        let duration_uid = source
+            .labels
+            .get(INTERVAL_DURATION_SOURCE_UID_LABEL)
+            .map(String::as_str)
+            .unwrap_or_default();
+        let duration = by_uid
+            .get(duration_uid)
+            .ok_or_else(|| Error::InvalidSourceDescriptor {
+                source_uid: source.source_uid.clone(),
+                reason: format!(
+                    "INTERVAL_AVERAGE references missing duration source {duration_uid:?}"
+                ),
+            })?;
+        if duration.kind != SourceKind::SampleIntervalDuration
+            || duration.unit != Unit::Nanosecond
+            || duration.temporality != Temporality::Delta
+        {
+            return Err(Error::InvalidSourceDescriptor {
+                source_uid: source.source_uid.clone(),
+                reason: format!(
+                    "linked source {duration_uid:?} must be SAMPLE_INTERVAL_DURATION/NANOSECOND/DELTA"
+                ),
+            });
+        }
+        if duration.node_id != source.node_id
+            || duration.backend != source.backend
+            || duration.clock_domain != source.clock_domain
+            || duration.evidence_class != source.evidence_class
+        {
+            return Err(Error::InvalidSourceDescriptor {
+                source_uid: source.source_uid.clone(),
+                reason: format!(
+                    "linked source {duration_uid:?} must share node, backend, clock, and evidence class"
+                ),
+            });
         }
     }
 

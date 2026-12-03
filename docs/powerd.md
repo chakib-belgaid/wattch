@@ -1,31 +1,166 @@
 # wattch-powerd
 
 `wattch-powerd` is the Wattch powermeter daemon. It is the privileged side of
-the measurement boundary: it reads protected energy counters and exposes the
-Wattch protocol v0.1 on a local Unix socket. Clients (the `wattch` CLI,
+the acquisition boundary: it reads protected energy and power sources and
+exposes Wattch protocol v0.2 on a local Unix socket. Clients (the `wattch` CLI,
 `pywattch`, the VSCode Energy Tests extension) stay unprivileged.
 
-The daemon is intentionally dumb: it lists sources, reads raw counter values,
-timestamps and batches them. All interpretation (deltas, joules, attribution,
-baselines) happens in clients or offline layers.
+The daemon is intentionally dumb: it lists sources, reads raw counter or tool
+values, timestamps and batches them, and stamps requested benchmark events.
+All interpretation (deltas, power integration, aggregation, attribution,
+baselines, models, and claims) happens in offline layers.
 
 ## Backends
 
 ```text
+linux-perf-rapl
+             Linux perf power PMU (plus optional power_core) through
+             perf_event_open. Cumulative per-package/event sources; AMD
+             per-core sources are separate children of the owning package.
+             JOULE_2_NEG_32 means the unchanged kernel count × 2^-32 J.
+             Counts start at event open and descriptors have no max_value:
+             the kernel accumulates across hardware wraps. Opened counters
+             are shared across client connections and never reset at capture.
+             Hardware ESU is inferred from matching powercap metadata when
+             available; resolution remains unknown because providers can use
+             different integer count multipliers. Needs CAP_PERFMON or a
+             permissive perf_event_paranoid policy; refuses virtualized hosts
+             and ambiguous multi-die package topologies.
+             MMIO-only RAPL has no perf PMU. Explicit selection is available;
+             perf-first auto selection awaits physical-host acceptance.
+
 linux-rapl   Linux powercap sysfs (/sys/class/powercap/intel-rapl*).
              Cumulative microjoule counters per RAPL zone, package/core/
              uncore/dram hierarchy preserved through parent_source_uid,
              max_energy_range_uj recorded as max_value for wrap handling.
+             Coexisting intel-rapl (MSR) and intel-rapl-mmio trees remain
+             separate namespaces in source uids, source paths, labels, and
+             parent lookup even when their numeric zone ids overlap.
+
+apple-powermetrics
+             One daemon-wide /usr/bin/powermetrics process on macOS. Exposes
+             the available CPU, GPU, and ANE native interval-average power
+             fields separately in milliwatts, plus every plist frame's raw
+             elapsed_ns. Values retain TOOL_DERIVED_ESTIMATE; the backend
+             intentionally ignores combined_power and never integrates or
+             aggregates the domains. Running powermetrics requires root.
 
 synthetic    Deterministic laptop-like topology (package/core/dram counters
              plus a GPU instant-power source). No privilege needed; used for
-             development on macOS/Windows/CI and for client testing.
+             local development, CI, and client testing.
 ```
 
-Backend selection: `--backend auto` (default) picks `linux-rapl` when a
-usable powercap tree exists, otherwise falls back to `synthetic` with a
-warning. `--powercap-root` overrides the sysfs root (used by tests; also
-useful in containers that bind-mount powercap somewhere else).
+Backend selection is `--backend auto|linux-perf-rapl|linux-rapl|apple-powermetrics|synthetic`.
+`auto` chooses `apple-powermetrics` on macOS. On Linux it currently tries
+`linux-rapl`, then `linux-perf-rapl`, then `synthetic`. Powercap remains first
+until the physical-host dual-capture gate below passes. Auto first verifies
+that every powercap counter is readable and representable; world-readable
+metadata alone does not make it usable. Every perf counter
+must open successfully; a partial permission failure rejects the whole perf
+backend, and auto continues to its next candidate. The selected backend is
+printed at startup. An explicitly selected unavailable backend fails clearly.
+
+`--perf-event-source-root` overrides `/sys/bus/event_source/devices`,
+`--cpu-sysfs-root` supplies physical package topology, and `--proc-cpuinfo`
+overrides `/proc/cpuinfo` for the hypervisor check. Missing topology is an
+error rather than a guessed source identity. Repeated package CPUs are
+deduplicated only when their `topology/die_id` values establish the same die;
+multiple or unknown die scopes are rejected rather than silently dropping a
+die-scoped RAPL domain. Perf discovery checks the exact
+kernel energy scale and unit; incompatible metadata fails startup.
+
+`--powercap-root` overrides the Linux sysfs root. `--powermetrics-interval-ms`
+sets the native Apple collection interval from 100 through 10,000 ms (default
+1,000 ms). Client capture intervals may be faster, but only a fresh Apple
+sample generation is emitted. Calibrate against native update cadence rather
+than treating repeated polls as independent measurements.
+
+Each accepted capture snapshots the collector generation and waits for a
+newer one, so it cannot begin with a value cached before `StartCapture`.
+The reader records a process-monotonic receipt instant as soon as each complete
+plist frame arrives. The daemon translates that instant into its shared
+`clock_instance_id` epoch, so a delayed client poll does not make an older
+generation look newly acquired. This remains a daemon receipt timestamp, not a
+native Apple hardware-acquisition timestamp. Each power descriptor is
+`INTERVAL_AVERAGE` and links through
+`wattch.interval_duration_source_uid` to the same-frame raw
+`SAMPLE_INTERVAL_DURATION` source. Its raw sample timestamp is the receipt
+anchor used as synchronization evidence, and its descriptor declares
+`wattch.interval_timeline_reconstruction=AFFINE_NATIVE_ELAPSED_TO_DAEMON_RECEIPTS_V2` (V1 remains accepted for existing descriptors).
+Offline analysis reconstructs a contiguous timeline from cumulative native
+`elapsed_ns` values, then fits one affine synchronization against all daemon
+receipt anchors. It rejects excessive clock-scale drift or receipt residuals
+before multiplying each average by only the exact mapped overlap with
+daemon-stamped event windows. It never treats the values as instantaneous
+points, applies trapezoidal interpolation, silently fills a missing native
+frame, or double counts receipt jitter. Interval calibration must still account
+for pipe delivery and tool scheduling delay and jitter.
+
+The plist parser and collector lifecycle are covered by deterministic tests.
+Availability and semantics of live Apple domains still depend on the host and
+must pass the study's per-meter calibration before empirical use. These tests
+are not evidence that a privileged live `powermetrics` capture has been
+validated on the reader's machine.
+
+## Composed OS telemetry
+
+`--os-telemetry auto|on|off` controls composition of Linux OS telemetry with
+the selected meter backend. `auto` includes available sources, `on` requires
+at least one supported source, and `off` exposes only the meter. Composition
+preserves each child's nearest acquisition or receipt instant. Sequential
+collectors therefore do not all inherit a timestamp taken before the first
+child was read. Composition also assigns a collision-free set of local numeric
+ids while preserving every source uid, descriptor, evidence class, and parent
+relationship.
+
+The Linux collector currently exposes:
+
+```text
+/proc/stat aggregate CPU-time fields       cumulative USER_HZ counters
+/proc/stat context switches, interrupts    cumulative counters
+/proc/stat runnable/blocked tasks           gauges
+cpufreq scaling_cur_freq                    hertz (native kHz x 1000)
+cpuidle state time                          nanoseconds (native us x 1000)
+sysfs class/wakeup event_count              cumulative signaled-wakeup counters
+thermal-zone temp                           Celsius (native millidegrees / 1000)
+CPU thermal throttle counts                 cumulative counters
+```
+
+Every such source remains `OS_TELEMETRY`. Conversion labels preserve the
+native unit and operation. The daemon does not calculate utilization, rates,
+deltas, idle-state percentages, or correlations with energy. Unreadable
+optional files are absent from discovery; a file that disappears later creates
+a visible sample gap.
+
+Test/container paths can be overridden with `--proc-stat`,
+`--cpu-sysfs-root`, `--thermal-sysfs-root`, and `--wakeup-sources-root`.
+
+## Research measurement boundaries
+
+The daemon can expose many sources in one capture, but a study still declares
+one primary source or an explicitly disjoint source set. Capturing OS telemetry
+beside RAPL does not make it part of the energy sum.
+
+- RAPL package supports a CPU-package energy claim.
+- RAPL PSys is described as `PLATFORM_ENERGY`; when the platform exposes it,
+  that source supports a platform-domain claim.
+- Apple CPU/GPU/ANE sources support measured compute-domain claims and remain
+  tool-derived estimates.
+- Package/core/DRAM parent and child counters are never summed.
+- `intel-rapl` and `intel-rapl-mmio` may expose overlapping views of the same
+  physical domain. They are separate measurement boundaries and are never
+  summed or substituted for one another. Linux RAPL paths have the stable form
+  `powercap/<driver-namespace>/<zone-id-segments>/energy`.
+- CPU/GPU/ANE values are summed offline only when descriptor evidence and an
+  explicit preregistered declaration establish disjoint domains. Top-level
+  placement alone is insufficient. Specifically, all selected descriptors
+  must share `wattch.disjoint_group` and carry unique
+  `wattch.disjoint_member` values. Current `powermetrics` descriptors do not
+  assert those labels, so the default is separate outcomes.
+- No current backend supports the phrase "whole-machine electrical energy."
+
+See [Daemon-Based System Energy Impact Study](energy-impact-study.md) for the
+boundary contract, calibration protocol, and permitted claim language.
 
 ## Socket path
 
@@ -76,14 +211,20 @@ The daemon treats every local client as untrusted even after peer credential
 authorization. Defaults are intentionally finite:
 
 ```text
-connections                  64 global / 16 per uid on Linux
-active captures               8 global /  2 per uid on Linux
-Hello deadline                5 seconds
-idle session deadline         5 minutes
-maximum capture duration     24 hours
-socket write deadline         5 seconds
-minimum sampling interval    10 milliseconds
+connections                                           64 global / 16 per uid on Linux
+active captures                                        8 global /  2 per uid on Linux
+Hello deadline                                         5 seconds
+idle session deadline                                  5 minutes
+maximum capture duration                              24 hours
+socket write deadline                                  5 seconds
+minimum sampling interval                             10 milliseconds
+minimum spacing between any two reads of a capture    10 milliseconds (the sampling floor)
 ```
+
+The minimum spacing holds between the starts of any two backend reads of one
+capture, periodic or event. An event closer than that to the previous read of
+the capture, periodic or event, is still stamped, batched and acknowledged,
+without a read.
 
 Invalid or amplifying capture requests are rejected before backend work. Run
 ids are non-empty and at most 256 UTF-8 bytes; source selections are unique;
@@ -102,6 +243,18 @@ wattch-powerd runs with the privilege required to read powercap
 the socket is the boundary: make it readable by the users who may measure
 clients never read RAPL files directly
 ```
+
+Perf RAPL instead needs `CAP_PERFMON` (Linux 5.8+) or
+`kernel.perf_event_paranoid < 1`; the powercap `energy_uj` file permission
+requirement does not apply. Keep that privilege in `wattch-powerd`, for example
+with systemd `User=wattch`, `AmbientCapabilities=CAP_PERFMON`, and
+`CapabilityBoundingSet=CAP_PERFMON`. Socket permissions and peer-policy grants
+still apply. Hardened kernels or LSM policies may deny counter opening.
+
+Apple `powermetrics` also requires root. On macOS, where this implementation
+does not have Linux `SO_PEERCRED`, run replication on a controlled host and
+restrict the socket through its directory and file permissions; the daemon
+logs that kernel peer credentials are unavailable.
 
 The socket is not left to inherited/default permissions:
 
@@ -145,6 +298,64 @@ accept() time, before any protocol traffic:
   credential facility: the daemon allows all peers and logs a warning at
   startup. Production deployments are Linux.
 
+## Perf RAPL validation and limitations
+
+The matching powercap range can establish a plausible hardware energy-unit
+exponent (ESU), recorded with its provenance, but cannot establish the exact
+perf count quantum. For example, an ESU-16 powercap-provider PMU can increment
+by 65,535 count units, while the arch provider uses 65,536. Sysfs does not
+identify that provider. `resolution` therefore remains absent; the inferred
+ESU must not be used as an exact quantization bound. Package and PSYS metadata
+are matched to their owning package, never borrowed from another one.
+
+On kernels 6.10–7.2, the powercap-provided `power` PMU on TPMI Xeons and
+Panther Lake could report a backwards count after a hardware wrap. The daemon
+preserves those raw values. Offline energy processing rejects a backwards
+window because the descriptor has no `max_value`; it must not invent a wrap
+correction. The known fix is kernel commit
+[a8b84236](https://github.com/torvalds/linux/commit/a8b842366f8ff469fe0fc700ba53770ded847ea9).
+
+### Live verification checklist (perf vs powercap)
+
+This manual gate requires a physical Intel/AMD Linux host, kernel ≥5.8,
+`/sys/bus/event_source/devices/power`, and powercap coverage for comparison.
+It has **not** been performed by the implementation's macOS fixture tests or
+Rust 1.78 Linux cross-compilation. Keep powercap first in auto until it passes.
+
+Build `wattch-powerd` and `wattch-cli`, then start these in separate terminals:
+
+```bash
+sudo setcap cap_perfmon+ep target/debug/wattch-powerd
+target/debug/wattch-powerd --backend linux-perf-rapl --os-telemetry off --socket /tmp/perf.sock
+sudo target/debug/wattch-powerd --backend linux-rapl --os-telemetry off --socket /tmp/pc.sock --allow-uid "$(id -u)"
+```
+
+After the powercap daemon is ready, grant the test user's group socket access
+with `sudo chgrp "$(id -gn)" /tmp/pc.sock`. Run the captures concurrently in
+separate terminals (choose new run ids/output paths for each repetition):
+
+```bash
+target/debug/wattch capture --socket /tmp/perf.sock --duration-ms 60000 --interval-ms 10 --out runs/perf-check --run-id perf
+target/debug/wattch capture --socket /tmp/pc.sock --duration-ms 60000 --interval-ms 10 --out runs/pc-check --run-id powercap
+```
+
+Replay both artifacts and compare the same package/domain over matching time
+windows: perf `(last - first) * 2^-32` J, powercap unwrapped delta × `1e-6` J.
+The proposed count/rounding bound is two hardware counts plus 1 µJ per package.
+Separate daemon captures have different acquisition endpoints and clock epochs:
+starting them concurrently alone cannot establish that tight bound. Record
+endpoint alignment and its energy uncertainty; an unaligned 60 s total is only
+a smoke check and cannot pass this gate. Do not tighten the bound by silently
+subtracting unrelated domains or relabelling estimates as hardware evidence.
+
+Record kernel release, CPU model, topology, probed ESU/resolution, aligned
+per-package deltas, alignment method/uncertainty and pass/fail in
+[ADR 0002](decisions/0002-perf-rapl-and-fixed-point-unit.md). Check VM refusal,
+permission failure, counter-open all-or-nothing behavior, capture continuity
+across connections, and raw backwards-count handling. Remove the test binary's
+capability afterwards with `sudo setcap -r target/debug/wattch-powerd` and stop
+the test daemons. Group reads and sampler CPU affinity remain future work.
+
 ## systemd
 
 Two units are provided in `packaging/`. The recommended deployment is
@@ -178,9 +389,12 @@ wattch sources --socket /tmp/test.sock
 ```text
 startup    refuses to start if another daemon listens on the socket;
            removes stale socket files from crashed runs;
-           linux-rapl backend is probed once so misconfiguration fails fast
+           the selected meter and composed descriptors are probed once so
+           privilege, configuration, and identity failures surface early
 runtime    a zone that becomes unreadable is skipped for that tick and
-           logged; the capture continues and the trace shows the gap
+           logged; an OS source that disappears is likewise omitted; the
+           capture continues and the trace shows the gap; Apple samples are
+           emitted only when powermetrics publishes a fresh generation
 access     a peer that fails the credential check gets Error code 6
            (ACCESS_DENIED) and is disconnected; the event is logged at warn
 shutdown   SIGINT/SIGTERM terminate the process; the next start cleans the

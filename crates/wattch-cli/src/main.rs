@@ -1,9 +1,16 @@
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
+use serde::Serialize;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::process::ExitCode;
+use std::str::FromStr;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use wattch_cli::artifact::{inspect_run, RunWriter};
-use wattch_cli::client::WattchClient;
+use wattch_cli::artifact::{
+    inspect_run, CommandLifecycleStatus, RunWriter, CLOCK_INSTANCE_ID_LABEL,
+};
+use wattch_cli::client::{CaptureFrame, WattchClient};
+use wattch_cli::runner::{run_command, RunCommandOptions};
 use wattch_core::{validate_source_set, RunManifest, SourceDescriptor};
 use wattch_protocol::PROTOCOL_VERSION;
 
@@ -29,6 +36,10 @@ enum Command {
         /// automatic discovery.
         #[arg(long)]
         socket: Option<PathBuf>,
+
+        /// Emit exactly one machine-readable discovery object on stdout.
+        #[arg(long)]
+        json: bool,
     },
 
     /// Capture a raw trace artifact from a daemon.
@@ -52,10 +63,60 @@ enum Command {
         run_id: Option<String>,
     },
 
+    /// Capture one shell-free command into a reproducible run artifact.
+    Run {
+        /// Unix socket to connect to. Same default resolution as `sources`.
+        #[arg(long)]
+        socket: Option<PathBuf>,
+
+        /// Output root; the artifact is written to <out>/<run-id>/.
+        #[arg(long, default_value = "runs")]
+        out: PathBuf,
+
+        #[arg(long, default_value_t = 100)]
+        interval_ms: u64,
+
+        /// Delay after capture pre-roll and before TARGET_SPAWN while still
+        /// draining raw frames. Intended for native-sampling phase studies.
+        #[arg(long, default_value_t = 0)]
+        pre_spawn_delay_us: u64,
+
+        /// Continue draining telemetry after TARGET_EXIT without extending the
+        /// workload measurement window. Useful for interval reconstruction on
+        /// short commands.
+        #[arg(long, default_value_t = 0)]
+        post_exit_capture_ms: u64,
+
+        /// Bound target wall time. On expiry Wattch terminates the target's
+        /// dedicated process group, then finalizes the capture artifact.
+        #[arg(long)]
+        timeout_ms: Option<u64>,
+
+        /// Explicit run id. Agent workflows should encode the trial condition.
+        #[arg(long)]
+        run_id: String,
+
+        /// Repeatable condition metadata, for example `--label model=terra`.
+        #[arg(long = "label", value_name = "KEY=VALUE")]
+        labels: Vec<CliLabel>,
+
+        /// Emit exactly one machine-readable summary object on stdout.
+        #[arg(long)]
+        json: bool,
+
+        /// Program and arguments. `--` is required; no shell is inserted.
+        #[arg(last = true, required = true, num_args = 1.., allow_hyphen_values = true)]
+        program: Vec<String>,
+    },
+
     /// Replay a run artifact offline and report per-source statistics.
     Inspect {
         #[arg(long)]
         run: PathBuf,
+
+        /// Emit exactly one machine-readable inspection object on stdout.
+        #[arg(long)]
+        json: bool,
     },
 
     /// Validate source descriptors in a scenario or manifest file.
@@ -65,34 +126,50 @@ enum Command {
     },
 }
 
-fn main() -> Result<()> {
+fn main() -> Result<ExitCode> {
     let cli = Cli::parse();
 
     match cli.command {
         Command::Version => {
             println!("wattch protocol {PROTOCOL_VERSION}");
         }
-        Command::Sources { socket } => {
+        Command::Sources { socket, json } => {
             let socket = resolve_socket(socket)?;
             let client = WattchClient::connect(&socket)?;
             let hello = client.hello();
-            println!(
-                "daemon: {} {} (node {})",
-                hello.daemon_name, hello.daemon_version, hello.node_id
-            );
-            println!(
-                "{:<4} {:<40} {:<12} {:<12} kind",
-                "id", "path", "unit", "temporality"
-            );
-            for source in client.sources() {
+            if json {
                 println!(
-                    "{:<4} {:<40} {:<12} {:<12} {:?}",
-                    source.local_source_id,
-                    source.source_path,
-                    format!("{:?}", source.unit),
-                    format!("{:?}", source.temporality),
-                    source.kind
+                    "{}",
+                    serde_json::to_string(&SourcesJson {
+                        daemon: DaemonIdentityJson {
+                            name: &hello.daemon_name,
+                            version: &hello.daemon_version,
+                            node_id: &hello.node_id,
+                        },
+                        clock_instance_id: &hello.clock_instance_id,
+                        protocol_version: &hello.protocol_version,
+                        sources: &hello.sources,
+                    })?
                 );
+            } else {
+                println!(
+                    "daemon: {} {} (node {})",
+                    hello.daemon_name, hello.daemon_version, hello.node_id
+                );
+                println!(
+                    "{:<4} {:<40} {:<12} {:<12} kind",
+                    "id", "path", "unit", "temporality"
+                );
+                for source in client.sources() {
+                    println!(
+                        "{:<4} {:<40} {:<12} {:<12} {:?}",
+                        source.local_source_id,
+                        source.source_path,
+                        format!("{:?}", source.unit),
+                        format!("{:?}", source.temporality),
+                        source.kind
+                    );
+                }
             }
         }
         Command::Capture {
@@ -109,30 +186,41 @@ fn main() -> Result<()> {
             validate_source_set(&hello.sources)
                 .context("daemon advertised an invalid source set")?;
 
+            let mut labels = std::collections::BTreeMap::new();
+            labels.insert(
+                CLOCK_INSTANCE_ID_LABEL.to_string(),
+                hello.clock_instance_id.clone(),
+            );
             let manifest = RunManifest {
                 run_id: run_id.clone(),
                 node_id: hello.node_id.clone(),
                 protocol_version: hello.protocol_version.clone(),
+                clock_instance_id: hello.clock_instance_id.clone(),
                 wattch_version: env!("CARGO_PKG_VERSION").to_string(),
                 created_unix_ns: SystemTime::now()
                     .duration_since(UNIX_EPOCH)
                     .map(|d| d.as_nanos() as u64)
                     .unwrap_or(0),
                 sources: hello.sources.clone(),
-                labels: Default::default(),
+                labels,
             };
 
             let mut writer = RunWriter::create(&out, &manifest)?;
             let mut capture_error: Option<anyhow::Error> = None;
-            let ack = client.capture(
+            let ack = client.capture_with_events(
                 &run_id,
                 interval_ms,
                 Duration::from_millis(duration_ms),
-                |batch| {
+                |frame| {
                     if capture_error.is_some() {
                         return;
                     }
-                    if let Err(err) = writer.append_batch(&batch) {
+                    let result = match frame {
+                        CaptureFrame::RawSampleBatch(batch) => writer.append_batch(&batch),
+                        CaptureFrame::EventBatch(batch) => writer.append_event_batch(&batch),
+                        CaptureFrame::RecordEventAck(_) | CaptureFrame::StopCaptureAck(_) => Ok(()),
+                    };
+                    if let Err(err) = result {
                         capture_error = Some(err.into());
                     }
                 },
@@ -149,30 +237,89 @@ fn main() -> Result<()> {
                 run_dir.display()
             );
         }
-        Command::Inspect { run } => {
-            let report = inspect_run(&run)?;
-            println!("run: {} (node {})", report.run_id, report.node_id);
-            println!("batches: {}  samples: {}", report.batches, report.samples);
-            if report.unknown_source_samples > 0 {
+        Command::Run {
+            socket,
+            out,
+            interval_ms,
+            pre_spawn_delay_us,
+            post_exit_capture_ms,
+            timeout_ms,
+            run_id,
+            labels,
+            json,
+            program,
+        } => {
+            let socket = resolve_socket(socket)?;
+            let result = run_command(RunCommandOptions {
+                socket,
+                out,
+                interval_ms,
+                pre_spawn_delay: Duration::from_micros(pre_spawn_delay_us),
+                post_exit_capture: Duration::from_millis(post_exit_capture_ms),
+                timeout: timeout_ms.map(Duration::from_millis),
+                run_id,
+                labels: labels_to_map(labels)?,
+                argv: program,
+            })?;
+            if json {
+                println!("{}", serde_json::to_string(&result)?);
+            } else {
                 println!(
-                    "WARNING: {} samples reference unknown source ids",
-                    report.unknown_source_samples
+                    "captured {} batches / {} samples into {} (command exit {})",
+                    result.batches,
+                    result.samples,
+                    result.run_dir.display(),
+                    result.exit_code
                 );
             }
-            println!(
-                "{:<4} {:<10} {:<12} {:<12} {:<8} span_ms",
-                "id", "samples", "first_seq", "last_seq", "gaps"
-            );
-            for (source_id, stats) in &report.per_source {
+            return Ok(ExitCode::from(result.wrapper_exit_code()));
+        }
+        Command::Inspect { run, json } => {
+            let report = inspect_run(&run)?;
+            if json {
+                println!("{}", serde_json::to_string(&report)?);
+            } else {
+                println!("run: {} (node {})", report.run_id, report.node_id);
                 println!(
-                    "{:<4} {:<10} {:<12} {:<12} {:<8} {:.1}",
-                    source_id,
-                    stats.samples,
-                    stats.first_sequence_no,
-                    stats.last_sequence_no,
-                    stats.sequence_gaps,
-                    (stats.last_monotonic_ns - stats.first_monotonic_ns) as f64 / 1e6
+                    "batches: {}  samples: {}  event_batches: {}  events: {}",
+                    report.batches, report.samples, report.event_batches, report.events
                 );
+                if let Some(lifecycle) = &report.command_lifecycle {
+                    match lifecycle.status {
+                        CommandLifecycleStatus::Complete => println!(
+                            "command: COMPLETE  exit_code: {}  signal: {}",
+                            lifecycle.exit_code.unwrap_or(1),
+                            lifecycle
+                                .signal
+                                .map_or_else(|| "none".to_string(), |signal| signal.to_string())
+                        ),
+                        CommandLifecycleStatus::Incomplete => println!(
+                            "WARNING: command lifecycle INCOMPLETE: {}",
+                            lifecycle.reason.as_deref().unwrap_or("unspecified reason")
+                        ),
+                    }
+                }
+                if report.unknown_source_samples > 0 {
+                    println!(
+                        "WARNING: {} samples reference unknown source ids",
+                        report.unknown_source_samples
+                    );
+                }
+                println!(
+                    "{:<4} {:<10} {:<12} {:<12} {:<8} span_ms",
+                    "id", "samples", "first_seq", "last_seq", "gaps"
+                );
+                for (source_id, stats) in &report.per_source {
+                    println!(
+                        "{:<4} {:<10} {:<12} {:<12} {:<8} {:.1}",
+                        source_id,
+                        stats.samples,
+                        stats.first_sequence_no,
+                        stats.last_sequence_no,
+                        stats.sequence_gaps,
+                        (stats.last_monotonic_ns - stats.first_monotonic_ns) as f64 / 1e6
+                    );
+                }
             }
         }
         Command::Validate { input } => {
@@ -193,7 +340,61 @@ fn main() -> Result<()> {
         }
     }
 
-    Ok(())
+    Ok(ExitCode::SUCCESS)
+}
+
+#[derive(Serialize)]
+struct SourcesJson<'a> {
+    daemon: DaemonIdentityJson<'a>,
+    clock_instance_id: &'a str,
+    protocol_version: &'a str,
+    sources: &'a [SourceDescriptor],
+}
+
+#[derive(Serialize)]
+struct DaemonIdentityJson<'a> {
+    name: &'a str,
+    version: &'a str,
+    node_id: &'a str,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CliLabel {
+    key: String,
+    value: String,
+}
+
+impl FromStr for CliLabel {
+    type Err = String;
+
+    fn from_str(raw: &str) -> std::result::Result<Self, Self::Err> {
+        let (key, value) = raw
+            .split_once('=')
+            .ok_or_else(|| "label must use KEY=VALUE".to_string())?;
+        if key.is_empty() {
+            return Err("label key must not be empty".to_string());
+        }
+        Ok(Self {
+            key: key.to_string(),
+            value: value.to_string(),
+        })
+    }
+}
+
+fn labels_to_map(labels: Vec<CliLabel>) -> Result<BTreeMap<String, String>> {
+    let mut parsed = BTreeMap::new();
+    for label in labels {
+        if matches!(
+            label.key.as_str(),
+            CLOCK_INSTANCE_ID_LABEL | "pid" | "returncode" | "signal" | "timed_out"
+        ) {
+            bail!("--label key {:?} is reserved", label.key);
+        }
+        if parsed.insert(label.key.clone(), label.value).is_some() {
+            bail!("duplicate --label key {:?}", label.key);
+        }
+    }
+    Ok(parsed)
 }
 
 /// Resolve the daemon socket to connect to. An explicit `--socket` always
@@ -281,5 +482,57 @@ mod tests {
         // no behavior change vs. before this feature existed.
         let explicit = unique_temp_path("explicit-missing");
         assert_eq!(resolve_socket(Some(explicit.clone())).unwrap(), explicit);
+    }
+
+    #[test]
+    fn run_parser_preserves_trailing_program_arguments() {
+        let cli = Cli::try_parse_from([
+            "wattch",
+            "run",
+            "--run-id",
+            "agent-r01",
+            "--label",
+            "note=a=b",
+            "--json",
+            "--",
+            "tool",
+            "--json",
+            "literal;argument",
+        ])
+        .unwrap();
+        let Command::Run {
+            run_id,
+            labels,
+            json,
+            program,
+            ..
+        } = cli.command
+        else {
+            panic!("expected run command");
+        };
+        assert_eq!(run_id, "agent-r01");
+        assert_eq!(labels, vec!["note=a=b".parse().unwrap()]);
+        assert!(json);
+        assert_eq!(program, ["tool", "--json", "literal;argument"]);
+    }
+
+    #[test]
+    fn run_labels_reject_malformed_duplicate_and_reserved_keys() {
+        assert!("missing-separator".parse::<CliLabel>().is_err());
+        assert!("=value".parse::<CliLabel>().is_err());
+
+        let duplicate = vec![
+            "model=luna".parse().unwrap(),
+            "model=terra".parse().unwrap(),
+        ];
+        assert!(labels_to_map(duplicate).is_err());
+        assert!(labels_to_map(vec!["pid=12".parse().unwrap()]).is_err());
+        assert!(labels_to_map(vec!["timed_out=true".parse().unwrap()]).is_err());
+        assert!(
+            labels_to_map(vec![format!("{CLOCK_INSTANCE_ID_LABEL}=clock")
+                .parse()
+                .unwrap()])
+            .is_err()
+        );
     }
 }
