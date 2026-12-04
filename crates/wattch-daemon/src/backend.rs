@@ -55,6 +55,25 @@ pub trait SampleBackend: Send {
     /// reading was acquired after the capture request.
     fn begin_capture(&mut self) {}
 
+    /// Attach optional per-capture cgroup raw telemetry sources (ADR 0004).
+    ///
+    /// Returns any newly activated dynamic source descriptors whose
+    /// `local_source_id`s are strictly greater than every static descriptor id.
+    /// Called before `begin_capture`; cleaned up by `end_capture`.
+    fn configure_cgroup(
+        &mut self,
+        cgroup_path: Option<&str>,
+    ) -> Result<Vec<SourceDescriptor>, String> {
+        if cgroup_path.is_some() {
+            Err("backend does not support per-cgroup telemetry".to_string())
+        } else {
+            Ok(Vec::new())
+        }
+    }
+
+    /// Release any per-capture resources opened by `configure_cgroup`.
+    fn end_capture(&mut self) {}
+
     /// Read one raw value per source, as `(local_source_id, value)` pairs.
     fn sample(&mut self) -> Vec<(u32, RawValue)>;
 

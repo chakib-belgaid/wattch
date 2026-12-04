@@ -17,6 +17,26 @@ pub const MAX_EVENT_KIND_BYTES: usize = 256;
 pub const MAX_EVENT_LABELS: usize = 64;
 pub const MAX_EVENT_LABEL_KEY_BYTES: usize = 128;
 pub const MAX_EVENT_LABEL_VALUE_BYTES: usize = 1024;
+pub const MAX_CGROUP_PATH_BYTES: usize = 512;
+
+pub fn validate_cgroup_path(path: &str) -> Result<(), &'static str> {
+    if path.trim().is_empty() {
+        return Err("cgroup_path must not be empty");
+    }
+    if path.len() > MAX_CGROUP_PATH_BYTES {
+        return Err("cgroup_path exceeds 512 UTF-8 bytes");
+    }
+    if path.chars().any(char::is_control) {
+        return Err("cgroup_path must not contain control characters");
+    }
+    if !path.starts_with('/') {
+        return Err("cgroup_path must be an absolute path");
+    }
+    if path.split('/').any(|seg| seg == "..") {
+        return Err("cgroup_path must not contain '..' path segments");
+    }
+    Ok(())
+}
 
 pub fn validate_run_id(run_id: &str) -> Result<(), &'static str> {
     if run_id.trim().is_empty() {
@@ -118,6 +138,10 @@ pub struct StartCapture {
     /// that batch to the event. Absent means off.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub event_reads: bool,
+    /// Optional cgroup v2 directory path (ADR 0004) to attach per-capture
+    /// raw cgroup counters to this capture's samples.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cgroup_path: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -127,6 +151,9 @@ pub struct StartCaptureAck {
     /// Echo of the request: true only when the daemon granted event reads.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub event_reads: bool,
+    /// Per-capture dynamic sources opened for `cgroup_path` (ADR 0004).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dynamic_sources: Vec<SourceDescriptor>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -348,11 +375,13 @@ mod tests {
                 interval_ms: 100,
                 source_ids: vec![1, 2],
                 event_reads: false,
+                cgroup_path: None,
             }),
             Message::StartCaptureAck(StartCaptureAck {
                 run_id: "run-1".into(),
                 accepted_source_ids: vec![1, 2],
                 event_reads: false,
+                dynamic_sources: vec![],
             }),
             Message::StopCapture(StopCapture {
                 run_id: "run-1".into(),
@@ -449,6 +478,7 @@ mod tests {
             interval_ms: 10,
             source_ids: vec![1],
             event_reads: false,
+            cgroup_path: None,
         };
         assert_eq!(
             serde_json::to_string(&start).unwrap(),
@@ -458,6 +488,7 @@ mod tests {
             run_id: "r".into(),
             accepted_source_ids: vec![1],
             event_reads: false,
+            dynamic_sources: vec![],
         };
         assert_eq!(
             serde_json::to_string(&ack).unwrap(),
@@ -504,6 +535,7 @@ mod tests {
                 interval_ms: 50,
                 source_ids: vec![],
                 event_reads: false,
+                cgroup_path: None,
             })
         );
     }

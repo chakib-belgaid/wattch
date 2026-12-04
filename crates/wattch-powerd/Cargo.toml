@@ -31,3 +31,4 @@ wattch-protocol.workspace = true
 [target.'cfg(target_os = "linux")'.dependencies]
 # Safe perf_event_open boundary; pinned because the crate declares no MSRV.
 perf-event2 = "=0.7.4"
+libc = "0.2"

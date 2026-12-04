@@ -649,6 +649,12 @@ fn handle_connection(
                     );
                     continue;
                 }
+                if let Some(ref cg_path) = start.cgroup_path {
+                    if let Err(reason) = wattch_protocol::messages::validate_cgroup_path(cg_path) {
+                        send_error(&mut stream, error_codes::INVALID_REQUEST, reason);
+                        continue;
+                    }
+                }
                 let effective_event_reads = start.event_reads || milestone_only;
                 let Some(_capture_permit) = capture_pool.try_acquire(peer_uid) else {
                     send_error(
@@ -659,13 +665,31 @@ fn handle_connection(
                     continue;
                 };
 
+                let dynamic_sources = match backend.configure_cgroup(start.cgroup_path.as_deref()) {
+                    Ok(sources) => sources,
+                    Err(reason) => {
+                        send_error(&mut stream, error_codes::INVALID_REQUEST, reason);
+                        continue;
+                    }
+                };
+                let mut capture_ids = unique.clone();
+                let mut accepted_ids = selected.clone();
+                for dyn_src in &dynamic_sources {
+                    if capture_ids.insert(dyn_src.local_source_id) {
+                        accepted_ids.push(dyn_src.local_source_id);
+                    }
+                    sequence_numbers.entry(dyn_src.local_source_id).or_insert(0);
+                }
+                accepted_ids.sort_unstable();
+
                 backend.begin_capture();
                 write_message(
                     &mut stream,
                     &Message::StartCaptureAck(StartCaptureAck {
                         run_id: start.run_id.clone(),
-                        accepted_source_ids: selected.clone(),
+                        accepted_source_ids: accepted_ids,
                         event_reads: effective_event_reads,
+                        dynamic_sources,
                     }),
                 )?;
 
@@ -675,7 +699,7 @@ fn handle_connection(
                     identity,
                     &start.run_id,
                     Duration::from_millis(start.interval_ms),
-                    &unique,
+                    &capture_ids,
                     daemon_clock,
                     &mut sequence_numbers,
                     &mut batch_sequence_no,
@@ -683,7 +707,9 @@ fn handle_connection(
                     limits.max_capture_duration,
                     effective_event_reads,
                     Duration::from_millis(limits.min_interval_ms),
-                )?;
+                );
+                backend.end_capture();
+                let summary = summary?;
 
                 match summary {
                     CaptureEnd::Stopped {
@@ -1222,7 +1248,7 @@ mod version_tests {
     use super::compatible_version;
     use wattch_protocol::PROTOCOL_VERSION;
 
-    // PROTOCOL_VERSION is "0.3.0" today; these tests pin the semantics
+    // PROTOCOL_VERSION is "0.4.0" today; these tests pin the semantics
     // (same major+minor accepted regardless of patch, anything else
     // rejected) rather than the literal string, so they keep meaning if it
     // changes.
@@ -1234,23 +1260,23 @@ mod version_tests {
 
     #[test]
     fn same_major_minor_different_patch_is_compatible() {
-        assert!(compatible_version("0.3.0"));
-        assert!(compatible_version("0.3.99"));
+        assert!(compatible_version("0.4.0"));
+        assert!(compatible_version("0.4.99"));
     }
 
     #[test]
     fn older_minor_is_incompatible() {
-        assert!(!compatible_version("0.2.9"));
+        assert!(!compatible_version("0.3.9"));
     }
 
     #[test]
     fn newer_minor_is_incompatible() {
-        assert!(!compatible_version("0.4.0"));
+        assert!(!compatible_version("0.5.0"));
     }
 
     #[test]
     fn different_major_is_incompatible() {
-        assert!(!compatible_version("1.3.0"));
+        assert!(!compatible_version("1.4.0"));
     }
 
     #[test]

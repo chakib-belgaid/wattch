@@ -2,6 +2,7 @@ use anyhow::{Context, Result};
 use clap::{Parser, ValueEnum};
 use std::path::PathBuf;
 use wattch_daemon::{DaemonIdentity, PeerPolicy, SampleBackend, ServerConfig, SocketSource};
+use wattch_powerd::cgroup::{CgroupSwitchMode, CgroupTelemetryBackend, CgroupTelemetryConfig};
 use wattch_powerd::composite::{CloneSampleBackend, CompositeBackend};
 use wattch_powerd::linux_os::{LinuxOsBackend, LinuxOsPaths};
 use wattch_powerd::perf_rapl::{PerfRaplBackend, PerfRaplPaths};
@@ -34,6 +35,29 @@ enum OsTelemetryChoice {
     On,
     /// Expose only the selected power/energy backend.
     Off,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+enum CgroupSwitchesChoice {
+    /// Use perf filtered sched_switch with high-rate guard, falling back to zero-hook proc mode.
+    Auto,
+    /// Require perf filtered sched_switch (Linux CAP_PERFMON + tracefs).
+    Perf,
+    /// Zero-hook edge-only /proc/<tid>/status voluntary switches + /proc/stat ctxt.
+    Proc,
+    /// Disable per-capture cgroup telemetry.
+    Off,
+}
+
+impl From<CgroupSwitchesChoice> for CgroupSwitchMode {
+    fn from(choice: CgroupSwitchesChoice) -> Self {
+        match choice {
+            CgroupSwitchesChoice::Auto => CgroupSwitchMode::Auto,
+            CgroupSwitchesChoice::Perf => CgroupSwitchMode::Perf,
+            CgroupSwitchesChoice::Proc => CgroupSwitchMode::Proc,
+            CgroupSwitchesChoice::Off => CgroupSwitchMode::Off,
+        }
+    }
 }
 
 #[derive(Debug, Parser)]
@@ -96,6 +120,10 @@ struct Args {
     #[arg(long, default_value = "/sys/class/wakeup")]
     wakeup_sources_root: PathBuf,
 
+    /// Per-capture cgroup v2 voluntary-switch mode (ADR 0004).
+    #[arg(long, value_enum, default_value_t = CgroupSwitchesChoice::Auto)]
+    cgroup_switches: CgroupSwitchesChoice,
+
     /// Additional uid allowed to connect (repeatable). uid 0 and the
     /// daemon's own effective uid are always allowed.
     #[arg(long = "allow-uid", value_name = "UID")]
@@ -119,9 +147,17 @@ fn main() -> Result<()> {
 
     let linux_os_paths = LinuxOsPaths {
         proc_stat: args.proc_stat.clone(),
+        proc_schedstat: PathBuf::from("/proc/schedstat"),
         cpu_root: args.cpu_sysfs_root.clone(),
         thermal_root: args.thermal_sysfs_root.clone(),
         wakeup_root: args.wakeup_sources_root.clone(),
+    };
+    let cgroup_telemetry = match args.cgroup_switches {
+        CgroupSwitchesChoice::Off => None,
+        mode => Some(CgroupTelemetryBackend::new(CgroupTelemetryConfig::new(
+            args.node_id.clone(),
+            mode.into(),
+        ))),
     };
     let os_telemetry = match args.os_telemetry {
         OsTelemetryChoice::Off => None,
@@ -147,7 +183,7 @@ fn main() -> Result<()> {
                 .context("linux-rapl backend unavailable")?;
             (
                 BackendChoice::LinuxRapl,
-                make_backend_factory(probed, os_telemetry.clone())?,
+                make_backend_factory(probed, os_telemetry.clone(), cgroup_telemetry.clone())?,
             )
         }
         BackendChoice::LinuxPerfRapl => {
@@ -156,11 +192,11 @@ fn main() -> Result<()> {
             )?;
             (
                 BackendChoice::LinuxPerfRapl,
-                make_backend_factory(probed, os_telemetry.clone())?,
+                make_backend_factory(probed, os_telemetry.clone(), cgroup_telemetry.clone())?,
             )
         }
         BackendChoice::Auto if !cfg!(target_os = "macos") => {
-            select_linux_auto_backend(&args, os_telemetry.clone())?
+            select_linux_auto_backend(&args, os_telemetry.clone(), cgroup_telemetry.clone())?
         }
         BackendChoice::Auto | BackendChoice::ApplePowermetrics => {
             let probed = PowermetricsBackend::new(&args.node_id, args.powermetrics_interval_ms)
@@ -169,14 +205,14 @@ fn main() -> Result<()> {
                 )?;
             (
                 BackendChoice::ApplePowermetrics,
-                make_backend_factory(probed, os_telemetry.clone())?,
+                make_backend_factory(probed, os_telemetry.clone(), cgroup_telemetry.clone())?,
             )
         }
         BackendChoice::Synthetic => {
             let probed = SyntheticBackend::new(&args.node_id, args.seed);
             (
                 BackendChoice::Synthetic,
-                make_backend_factory(probed, os_telemetry.clone())?,
+                make_backend_factory(probed, os_telemetry.clone(), cgroup_telemetry.clone())?,
             )
         }
     };
@@ -255,13 +291,15 @@ fn perf_paths(args: &Args) -> PerfRaplPaths {
 fn select_linux_auto_backend(
     args: &Args,
     os_telemetry: Option<LinuxOsBackend>,
+    cgroup_telemetry: Option<CgroupTelemetryBackend>,
 ) -> Result<(BackendChoice, BackendFactory)> {
-    select_linux_auto_backend_with_perf(args, os_telemetry, PerfRaplBackend::new)
+    select_linux_auto_backend_with_perf(args, os_telemetry, cgroup_telemetry, PerfRaplBackend::new)
 }
 
 fn select_linux_auto_backend_with_perf(
     args: &Args,
     os_telemetry: Option<LinuxOsBackend>,
+    cgroup_telemetry: Option<CgroupTelemetryBackend>,
     probe_perf: impl FnOnce(
         &PerfRaplPaths,
         &str,
@@ -284,7 +322,7 @@ fn select_linux_auto_backend_with_perf(
         Ok(probed) => {
             return Ok((
                 BackendChoice::LinuxRapl,
-                make_backend_factory(probed, os_telemetry)?,
+                make_backend_factory(probed, os_telemetry, cgroup_telemetry)?,
             ))
         }
         Err(error) => tracing::info!(error=%error, "powercap RAPL unavailable; trying perf RAPL"),
@@ -293,7 +331,7 @@ fn select_linux_auto_backend_with_perf(
         Ok(probed) => {
             return Ok((
                 BackendChoice::LinuxPerfRapl,
-                make_backend_factory(probed, os_telemetry)?,
+                make_backend_factory(probed, os_telemetry, cgroup_telemetry)?,
             ))
         }
         Err(error) => {
@@ -305,6 +343,7 @@ fn select_linux_auto_backend_with_perf(
         make_backend_factory(
             SyntheticBackend::new(&args.node_id, args.seed),
             os_telemetry,
+            cgroup_telemetry,
         )?,
     ))
 }
@@ -312,17 +351,23 @@ fn select_linux_auto_backend_with_perf(
 fn make_backend_factory<B>(
     powermeter: B,
     os_telemetry: Option<LinuxOsBackend>,
+    cgroup_telemetry: Option<CgroupTelemetryBackend>,
 ) -> Result<BackendFactory>
 where
     B: SampleBackend + Clone + Sync + 'static,
 {
-    let Some(os_telemetry) = os_telemetry else {
+    if os_telemetry.is_none() && cgroup_telemetry.is_none() {
         return Ok(Box::new(move || Box::new(powermeter.clone())));
-    };
-    let children: Vec<Box<dyn CloneSampleBackend>> =
-        vec![Box::new(powermeter), Box::new(os_telemetry)];
+    }
+    let mut children: Vec<Box<dyn CloneSampleBackend>> = vec![Box::new(powermeter)];
+    if let Some(os) = os_telemetry {
+        children.push(Box::new(os));
+    }
+    if let Some(cg) = cgroup_telemetry {
+        children.push(Box::new(cg));
+    }
     let prototype = CompositeBackend::new(children)
-        .context("powermeter and OS telemetry descriptors cannot be composed")?;
+        .context("powermeter and telemetry descriptors cannot be composed")?;
     Ok(Box::new(move || Box::new(prototype.clone())))
 }
 
@@ -357,7 +402,7 @@ mod tests {
             "/definitely/missing/pmu",
         ])
         .unwrap();
-        let (choice, factory) = select_linux_auto_backend(&args, None).unwrap();
+        let (choice, factory) = select_linux_auto_backend(&args, None, None).unwrap();
         assert_eq!(choice, BackendChoice::Synthetic);
         assert!(factory()
             .descriptors()
@@ -381,7 +426,7 @@ mod tests {
             "/definitely/missing/pmu",
         ])
         .unwrap();
-        let (choice, factory) = select_linux_auto_backend(&args, None).unwrap();
+        let (choice, factory) = select_linux_auto_backend(&args, None, None).unwrap();
         assert_eq!(choice, BackendChoice::LinuxRapl);
         assert_eq!(factory().descriptors()[0].backend, "linux-rapl");
         std::fs::remove_dir_all(root).unwrap();
@@ -435,10 +480,11 @@ mod tests {
             root.join("cpuinfo").to_str().unwrap(),
         ])
         .unwrap();
-        let (choice, factory) = select_linux_auto_backend_with_perf(&args, None, |paths, node| {
-            PerfRaplBackend::with_opener(paths, node, &mut Opener)
-        })
-        .unwrap();
+        let (choice, factory) =
+            select_linux_auto_backend_with_perf(&args, None, None, |paths, node| {
+                PerfRaplBackend::with_opener(paths, node, &mut Opener)
+            })
+            .unwrap();
         assert_eq!(choice, BackendChoice::LinuxPerfRapl);
         let mut backend = factory();
         assert_eq!(backend.descriptors()[0].backend, "linux-perf-rapl");

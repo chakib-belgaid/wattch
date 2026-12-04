@@ -506,7 +506,7 @@ fn rust_client_accepts_a_patch_compatible_daemon_handshake() {
             &Message::HelloResponse(HelloResponse {
                 daemon_name: "patch-daemon".to_string(),
                 daemon_version: "test".to_string(),
-                protocol_version: "0.3.99".to_string(),
+                protocol_version: "0.4.99".to_string(),
                 node_id: "node-cli".to_string(),
                 clock_instance_id: "patch-clock".to_string(),
                 sources: vec![descriptor(1, "cpu/package/0/energy")],
@@ -517,7 +517,7 @@ fn rust_client_accepts_a_patch_compatible_daemon_handshake() {
     });
 
     let client = WattchClient::connect(&socket_path).unwrap();
-    assert_eq!(client.hello().protocol_version, "0.3.99");
+    assert_eq!(client.hello().protocol_version, "0.4.99");
     drop(client);
     server.join().unwrap();
     let _ = std::fs::remove_file(&socket_path);
@@ -652,6 +652,7 @@ fn rust_client_rejects_ack_and_batch_identity_substitution() {
                     },
                     accepted_source_ids: vec![1],
                     event_reads: false,
+                    dynamic_sources: vec![],
                 }),
             )
             .unwrap();
@@ -721,6 +722,7 @@ fn low_level_session_rejects_event_ack_substitution() {
                 run_id: "event-run".to_string(),
                 accepted_source_ids: vec![1],
                 event_reads: false,
+                dynamic_sources: vec![],
             }),
         )
         .unwrap();

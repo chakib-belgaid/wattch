@@ -220,6 +220,7 @@ impl WattchClient {
                 interval_ms,
                 source_ids: source_ids.to_vec(),
                 event_reads: interval_ms == 0,
+                cgroup_path: None,
             }),
         )?;
 
@@ -706,14 +707,14 @@ mod version_tests {
     #[test]
     fn live_protocol_accepts_same_major_minor_patch_versions() {
         assert!(compatible_version(PROTOCOL_VERSION));
-        assert!(compatible_version("0.3.99"));
+        assert!(compatible_version("0.4.99"));
     }
 
     #[test]
     fn live_protocol_rejects_other_or_malformed_versions() {
-        assert!(!compatible_version("0.2.99"));
-        assert!(!compatible_version("0.4.0"));
-        assert!(!compatible_version("1.3.0"));
+        assert!(!compatible_version("0.3.99"));
+        assert!(!compatible_version("0.5.0"));
+        assert!(!compatible_version("1.4.0"));
         assert!(!compatible_version(""));
         assert!(!compatible_version("garbage"));
     }

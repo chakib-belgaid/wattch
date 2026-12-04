@@ -122,24 +122,28 @@ fn rejects_amplifying_capture_requests_without_killing_session() {
             interval_ms: 10,
             source_ids: vec![],
             event_reads: false,
+            cgroup_path: None,
         },
         StartCapture {
             run_id: "x".repeat(257),
             interval_ms: 10,
             source_ids: vec![],
             event_reads: false,
+            cgroup_path: None,
         },
         StartCapture {
             run_id: "too-fast".to_string(),
             interval_ms: 1,
             source_ids: vec![],
             event_reads: false,
+            cgroup_path: None,
         },
         StartCapture {
             run_id: "duplicates".to_string(),
             interval_ms: 10,
             source_ids: vec![1, 1],
             event_reads: false,
+            cgroup_path: None,
         },
     ];
     for request in invalid {
@@ -157,6 +161,7 @@ fn rejects_amplifying_capture_requests_without_killing_session() {
             interval_ms: 10,
             source_ids: vec![1],
             event_reads: false,
+            cgroup_path: None,
         }),
     )
     .unwrap();
@@ -264,6 +269,7 @@ fn active_capture_limit_and_max_duration_are_enforced() {
             interval_ms: 10,
             source_ids: vec![],
             event_reads: false,
+            cgroup_path: None,
         })
     };
     write_message(&mut first, &start("held-capture")).unwrap();
@@ -388,6 +394,7 @@ fn capture_one_timestamp(stream: &mut UnixStream, run_id: &str) -> u64 {
             interval_ms: 10,
             source_ids: vec![1],
             event_reads: false,
+            cgroup_path: None,
         }),
     )
     .unwrap();
@@ -486,6 +493,7 @@ fn accepted_capture_calls_begin_once_before_sampling() {
             interval_ms: 1,
             source_ids: vec![1],
             event_reads: false,
+            cgroup_path: None,
         }),
     )
     .unwrap();
@@ -528,6 +536,7 @@ fn capture_streams_monotonic_batches_then_acks_stop() {
             interval_ms: 10,
             source_ids: vec![],
             event_reads: false,
+            cgroup_path: None,
         }),
     )
     .unwrap();
@@ -590,6 +599,7 @@ fn capture_streams_monotonic_batches_then_acks_stop() {
             interval_ms: 10,
             source_ids: vec![1],
             event_reads: false,
+            cgroup_path: None,
         }),
     )
     .unwrap();
@@ -623,6 +633,7 @@ fn record_events_are_daemon_stamped_batched_then_acknowledged() {
             interval_ms: 10,
             source_ids: vec![1],
             event_reads: false,
+            cgroup_path: None,
         }),
     )
     .unwrap();
@@ -709,6 +720,7 @@ fn record_events_are_daemon_stamped_batched_then_acknowledged() {
             interval_ms: 10,
             source_ids: vec![1],
             event_reads: false,
+            cgroup_path: None,
         }),
     )
     .unwrap();
@@ -779,6 +791,7 @@ fn event_read_emits_a_bracketed_batch_tied_to_the_event() {
             interval_ms: 200,
             source_ids: vec![1],
             event_reads: true,
+            cgroup_path: None,
         }),
     )
     .unwrap();
@@ -869,6 +882,7 @@ fn event_read_reports_a_slow_backend_and_stop_still_acks() {
             interval_ms: 10,
             source_ids: vec![1],
             event_reads: true,
+            cgroup_path: None,
         }),
     )
     .unwrap();
@@ -956,6 +970,7 @@ fn event_reads_closer_than_the_minimum_interval_are_skipped() {
             interval_ms: 60_000,
             source_ids: vec![1],
             event_reads: true,
+            cgroup_path: None,
         }),
     )
     .unwrap();
@@ -1052,6 +1067,7 @@ fn event_and_periodic_reads_keep_the_minimum_spacing() {
             interval_ms: interval.as_millis() as u64,
             source_ids: vec![1],
             event_reads: true,
+            cgroup_path: None,
         }),
     )
     .unwrap();
@@ -1148,6 +1164,7 @@ fn event_reads_are_off_unless_requested() {
             interval_ms: 60_000,
             source_ids: vec![1],
             event_reads: false,
+            cgroup_path: None,
         }),
     )
     .unwrap();
@@ -1233,6 +1250,7 @@ fn record_event_outside_capture_is_rejected_without_killing_session() {
             interval_ms: 10,
             source_ids: vec![1],
             event_reads: false,
+            cgroup_path: None,
         }),
     )
     .unwrap();
@@ -1258,6 +1276,7 @@ fn malformed_and_duplicate_events_are_rejected_without_stopping_capture() {
             interval_ms: 10,
             source_ids: vec![1],
             event_reads: false,
+            cgroup_path: None,
         }),
     )
     .unwrap();
@@ -1350,6 +1369,7 @@ fn record_event_cannot_inject_a_marker_into_another_run() {
             interval_ms: 10,
             source_ids: vec![1],
             event_reads: false,
+            cgroup_path: None,
         }),
     )
     .unwrap();
@@ -1400,6 +1420,7 @@ fn unknown_source_id_is_rejected_without_killing_session() {
             interval_ms: 10,
             source_ids: vec![99],
             event_reads: false,
+            cgroup_path: None,
         }),
     )
     .unwrap();
@@ -1417,6 +1438,7 @@ fn unknown_source_id_is_rejected_without_killing_session() {
             interval_ms: 10,
             source_ids: vec![1],
             event_reads: false,
+            cgroup_path: None,
         }),
     )
     .unwrap();
@@ -1559,6 +1581,7 @@ fn producer_panic_closes_capture_instead_of_leaving_reader_blocked() {
             interval_ms: 10,
             source_ids: vec![],
             event_reads: false,
+            cgroup_path: None,
         }),
     )
     .unwrap();
@@ -1633,6 +1656,7 @@ fn producer_panic_during_event_read_does_not_block_the_reader() {
             interval_ms: 60_000,
             source_ids: vec![],
             event_reads: true,
+            cgroup_path: None,
         }),
     )
     .unwrap();
@@ -1686,6 +1710,7 @@ fn producer_panic_during_event_read_does_not_block_the_reader() {
                 interval_ms: 60_000,
                 source_ids: vec![1],
                 event_reads: false,
+                cgroup_path: None,
             }),
         )
         .unwrap();
@@ -1834,6 +1859,7 @@ fn stop_capture_wakes_long_interval_producer_immediately() {
             interval_ms: 60_000,
             source_ids: vec![],
             event_reads: false,
+            cgroup_path: None,
         }),
     )
     .unwrap();
@@ -1883,6 +1909,7 @@ fn milestone_only_mode_emits_start_milestone_and_stop_without_periodic_ticks() {
             interval_ms: 0,
             source_ids: vec![1],
             event_reads: false,
+            cgroup_path: None,
         }),
     )
     .unwrap();
@@ -2056,6 +2083,7 @@ fn milestone_only_mode_rejects_interval_average_sources() {
             interval_ms: 0,
             source_ids: vec![],
             event_reads: true,
+            cgroup_path: None,
         }),
     )
     .unwrap();
@@ -2065,6 +2093,140 @@ fn milestone_only_mode_rejects_interval_average_sources() {
             assert!(err.message.contains("INTERVAL_AVERAGE"));
         }
         other => panic!("expected INVALID_REQUEST for INTERVAL_AVERAGE, got {other:?}"),
+    }
+    handle.shutdown();
+}
+
+#[test]
+fn start_capture_with_cgroup_path_returns_dynamic_sources_and_rejects_traversal() {
+    struct CgroupStubBackend {
+        descriptors: Vec<SourceDescriptor>,
+        active: bool,
+    }
+
+    impl SampleBackend for CgroupStubBackend {
+        fn descriptors(&self) -> &[SourceDescriptor] {
+            &self.descriptors
+        }
+
+        fn configure_cgroup(
+            &mut self,
+            cgroup_path: Option<&str>,
+        ) -> Result<Vec<SourceDescriptor>, String> {
+            self.active = cgroup_path.is_some();
+            if let Some(path) = cgroup_path {
+                let mut dyn_desc = descriptor(99, "cgroup/cpu/usage_ns");
+                dyn_desc
+                    .labels
+                    .insert("cgroup_path".to_string(), path.to_string());
+                Ok(vec![dyn_desc])
+            } else {
+                Ok(Vec::new())
+            }
+        }
+
+        fn end_capture(&mut self) {
+            self.active = false;
+        }
+
+        fn sample(&mut self) -> Vec<(u32, RawValue)> {
+            let mut out = vec![(1, RawValue::F64(10.0))];
+            if self.active {
+                out.push((99, RawValue::I64(500_000)));
+            }
+            out
+        }
+    }
+
+    let (handle, socket_path) =
+        start_server_with_backend("cgroup-dynamic", ServerLimits::default(), || {
+            Box::new(CgroupStubBackend {
+                descriptors: vec![descriptor(1, "cpu/package/0/energy")],
+                active: false,
+            })
+        });
+
+    let mut stream = UnixStream::connect(&socket_path).unwrap();
+    hello(&mut stream);
+
+    // Path traversal must be rejected without killing the session.
+    write_message(
+        &mut stream,
+        &Message::StartCapture(StartCapture {
+            run_id: "bad-cg".to_string(),
+            interval_ms: 0,
+            source_ids: vec![],
+            event_reads: true,
+            cgroup_path: Some("/foo/../etc".to_string()),
+        }),
+    )
+    .unwrap();
+    match read_message(&mut stream).unwrap() {
+        Message::Error(err) => assert_eq!(err.code, error_codes::INVALID_REQUEST),
+        other => panic!("expected INVALID_REQUEST for traversal, got {other:?}"),
+    }
+
+    // Valid cgroup_path returns dynamic_sources in StartCaptureAck and streams samples on milestones.
+    write_message(
+        &mut stream,
+        &Message::StartCapture(StartCapture {
+            run_id: "good-cg".to_string(),
+            interval_ms: 0,
+            source_ids: vec![],
+            event_reads: true,
+            cgroup_path: Some("/wattch-test.slice/leaf".to_string()),
+        }),
+    )
+    .unwrap();
+    match read_message(&mut stream).unwrap() {
+        Message::StartCaptureAck(ack) => {
+            assert_eq!(ack.run_id, "good-cg");
+            assert_eq!(ack.dynamic_sources.len(), 1);
+            assert_eq!(ack.dynamic_sources[0].local_source_id, 99);
+            assert_eq!(ack.dynamic_sources[0].source_path, "cgroup/cpu/usage_ns");
+        }
+        other => panic!("expected StartCaptureAck, got {other:?}"),
+    }
+
+    write_message(
+        &mut stream,
+        &Message::RecordEvent(RecordEvent {
+            run_id: "good-cg".to_string(),
+            event_id: "pre-1".to_string(),
+            kind: "PRE_WINDOW_START".to_string(),
+            labels: BTreeMap::new(),
+        }),
+    )
+    .unwrap();
+    let mut saw_dynamic_sample = false;
+    for _ in 0..4 {
+        match read_message(&mut stream).unwrap() {
+            Message::RawSampleBatch(batch) => {
+                if batch.samples.iter().any(|s| s.source_id == 99) {
+                    saw_dynamic_sample = true;
+                }
+            }
+            Message::RecordEventAck(_) => break,
+            Message::EventBatch(_) => {}
+            other => panic!("unexpected frame: {other:?}"),
+        }
+    }
+    assert!(saw_dynamic_sample);
+
+    write_message(
+        &mut stream,
+        &Message::StopCapture(StopCapture {
+            run_id: "good-cg".to_string(),
+        }),
+    )
+    .unwrap();
+    loop {
+        if matches!(
+            read_message(&mut stream).unwrap(),
+            Message::StopCaptureAck(_)
+        ) {
+            break;
+        }
     }
     handle.shutdown();
 }
