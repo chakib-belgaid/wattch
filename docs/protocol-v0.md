@@ -44,18 +44,18 @@ local Unix socket
 
 Later transports may include TCP or named pipes, but the initial production boundary is a local daemon installed by an administrator.
 
-## Wire format (v0.2)
+## Wire format (v0.3)
 
 Every message is one frame:
 
 ```text
 magic            4 bytes   "WCH0"
 wire major       u16 LE    0
-wire minor       u16 LE    2
+wire minor       u16 LE    3
 frame kind       u16 LE
 flags            u16 LE    bit 0 reserved for future protobuf payloads
 payload length   u32 LE    max 16 MiB
-payload          JSON (v0.2)
+payload          JSON (v0.3)
 ```
 
 Frame kinds and payloads:
@@ -105,10 +105,31 @@ stamp; `read_start_ns` says when.
 
 A granted capture can still return an event without `read`. The daemon keeps a
 minimum spacing between the starts of any two reads of one capture, periodic or
-event (10 ms in the default daemon policy, the same floor as `interval_ms`), so
-an event closer than that to the previous read of the capture is stamped,
-batched and acknowledged without a read. An event also has no `read` when the
-capture's producer has ended. A client must not assume every event has one.
+event (10 ms in the default daemon policy, the same floor as periodic
+`interval_ms`), so an event closer than that to the previous read of the
+capture is stamped, batched and acknowledged without a read. An event also has
+no `read` when the capture's producer has ended. A client must not assume every
+event has one.
+
+Milestone-only capture and wrap tracking (protocol 0.3.0, see
+[ADR 0003](decisions/0003-milestone-mode-and-wrap-count.md)):
+
+- Setting `StartCapture.interval_ms = 0` selects **milestone-only mode**. The
+  daemon emits an opening `RawSampleBatch` immediately on start, sleeps with
+  zero periodic timers or wake-ups, serves event reads on each `RecordEvent`
+  (`event_reads` is automatically enabled and echoed as `true` in
+  `StartCaptureAck`), and emits a closing `RawSampleBatch` on clean
+  `StopCapture`. Milestone-only mode rejects captures whose selected sources
+  include `INTERVAL_AVERAGE` sources (`INVALID_REQUEST`).
+- `RawSample` carries two optional sibling fields beside the untouched raw
+  `value`: `wrap_count` (optional `u64`, omitted when absent) and
+  `wrap_discontinuous` (`bool`, omitted when `false`). Backends that guard a
+  bounded cumulative counter (such as `linux-rapl` powercap) report
+  `wrap_count` monotonically across wraps so offline consumers compute
+  `(wrap_end - wrap_start) * max_value + (end - start)` without modifying the
+  raw hardware reading, and fail closed when `wrap_discontinuous` is true.
+  When a background wrap guard is active, the source descriptor exposes
+  `wattch.wrap_guard_interval_ms` in its `labels`.
 
 Session flow:
 
@@ -152,11 +173,11 @@ Error codes:
 100 INTERNAL
 ```
 
-Control-plane bounds in v0.2:
+Control-plane bounds in v0.3:
 
 ```text
 run_id                     non-empty, no control characters, max 256 UTF-8 bytes
-interval_ms                at least 10 for the default daemon policy
+interval_ms                0 (milestone-only) or at least 10 for the default daemon policy
 source_ids                 unique and no larger than the advertised source set
 event_id                   non-empty, unique in a capture, no control characters,
                            max 256 UTF-8 bytes
@@ -173,20 +194,19 @@ than silently clamping a request.
 
 ## Compatibility
 
-Writers emit v0.2 frames. Readers accept v0.1 and v0.2 frame headers so old raw
-traces remain replayable. A v0.1 `HelloResponse` decodes with an empty
-`clock_instance_id`; v0.2-only event kinds under a v0.1 header are rejected.
+Writers emit v0.3 frames. Readers accept v0.1, v0.2, and v0.3 frame headers so
+older raw traces remain replayable. A v0.1 `HelloResponse` decodes with an empty
+`clock_instance_id`; v0.2+ event kinds under a v0.1 header are rejected.
 
 Live socket readers retain a 16 MiB per-frame payload limit. Offline replay has
 a separate, explicit migration path for v0.1 raw-trace batches up to 256 MiB
 per frame. The larger bound is never used for daemon/client traffic, does not
-apply to v0.2 traces, and still rejects unbounded legacy frames.
+apply to v0.2+ traces, and still rejects unbounded legacy frames.
 
-Trace readability is not the same as live protocol negotiation. A v0.2 daemon
-accepts clients with the same `0.2` major/minor version (patch differences are
-allowed); it does not negotiate a live v0.1 session. Legacy traces therefore
-remain usable for raw evidence, but they cannot provide a daemon clock identity
-or authoritative v0.2 event markers.
+Trace readability is not the same as live protocol negotiation. A v0.3 daemon
+accepts clients with the same `0.3` major/minor version (patch differences are
+allowed); it does not negotiate a live v0.1 or v0.2 session. Legacy traces
+therefore remain usable for raw evidence.
 
 Protocol `0.2.1` adds only optional fields (`event_reads` on `StartCapture` and
 `StartCaptureAck`, `read` on `Event`). It is frame-compatible with `0.2.0`: the

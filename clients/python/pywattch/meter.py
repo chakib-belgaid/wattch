@@ -29,8 +29,49 @@ _ENERGY_UNIT_TO_JOULES = {"JOULE": 1.0, "MICROJOULE": 1e-6, "JOULE_2_NEG_32": 2.
 _POWER_UNIT_TO_WATTS = {"WATT": 1.0, "MILLIWATT": 1e-3}
 
 
-def cumulative_delta(start: float, end: float, max_value: float | None) -> float:
-    """Wrap-corrected delta of a cumulative counter."""
+def cumulative_delta(
+    start: float,
+    end: float,
+    max_value: float | None,
+    *,
+    wrap_count_start: int | None = None,
+    wrap_count_end: int | None = None,
+    wrap_discontinuous: bool = False,
+) -> float:
+    """Wrap-corrected delta of a cumulative counter.
+
+    When daemon-reported ``wrap_count`` values are present on both endpoints,
+    they are authoritative for multi-wrap intervals:
+    ``delta = (wrap_count_end - wrap_count_start) * max_value + (end - start)``.
+    Any reported ``wrap_discontinuous`` condition (e.g. suspend/overrun) raises
+    ``WattchError`` instead of guessing.
+    """
+    if wrap_discontinuous:
+        raise WattchError(
+            "cumulative counter wrap tracking reported a discontinuity "
+            "(suspend or wrap-guard overrun); energy delta cannot be trusted"
+        )
+    if wrap_count_start is not None and wrap_count_end is not None:
+        if wrap_count_end < wrap_count_start:
+            raise WattchError(
+                f"wrap_count regressed ({wrap_count_start} -> {wrap_count_end})"
+            )
+        wraps = wrap_count_end - wrap_count_start
+        if wraps > 0:
+            if max_value is None or max_value <= 0:
+                raise WattchError(
+                    f"cumulative counter wrapped {wraps} time(s) "
+                    "and the source declares no max_value for wrap correction"
+                )
+            return wraps * max_value + (end - start)
+        delta = end - start
+        if delta < 0:
+            raise WattchError(
+                f"cumulative counter went backwards ({start} -> {end}) "
+                f"with unchanged wrap_count ({wrap_count_start})"
+            )
+        return delta
+
     delta = end - start
     if delta < 0:
         if max_value is None or max_value <= 0:
@@ -164,6 +205,9 @@ class _Marker:
     cumulative: dict[int, float]
     monotonic_ns: int
     instant_joules: dict[int, float]
+    wrap_counts: dict[int, int] = field(default_factory=dict)
+    discontinuity_counts: dict[int, int] = field(default_factory=dict)
+    wrap_discontinuous: set[int] = field(default_factory=set)
 
 
 class EnergyMeter:
@@ -178,6 +222,10 @@ class EnergyMeter:
         ...
         meter.stop()
         trace = meter.get_trace()
+
+    Pass ``interval_ms=0`` for milestone-only capture (ADR 0003): the daemon
+    reads hardware counters only at ``start()``, each ``record()``, and
+    ``stop()`` with zero periodic wake-ups in between.
     """
 
     def __init__(
@@ -199,9 +247,14 @@ class EnergyMeter:
         self._lock = threading.Lock()
         self._reader_error: Exception | None = None
         self._stop_ack: StopCaptureAck | None = None
+        self._milestone_only = False
+        self._milestone_seq = 0
 
         self._sources: dict[int, SourceDescriptor] = {}
         self._latest: dict[int, float] = {}
+        self._latest_wraps: dict[int, int] = {}
+        self._discontinuity_counts: dict[int, int] = {}
+        self._latest_discontinuous: set[int] = set()
         self._latest_ns: int = 0
         self._instant_last: dict[int, tuple[int, float]] = {}
         self._instant_joules: dict[int, float] = {}
@@ -220,7 +273,12 @@ class EnergyMeter:
         self._first_batch.clear()
         self._reader_error = None
         self._stop_ack = None
+        self._milestone_only = self.interval_ms == 0
+        self._milestone_seq = 0
         self._latest = {}
+        self._latest_wraps = {}
+        self._discontinuity_counts = {}
+        self._latest_discontinuous = set()
         self._latest_ns = 0
         self._run_id = f"pywattch-meter-{time.time_ns()}"
 
@@ -233,28 +291,68 @@ class EnergyMeter:
                 for sid, s in self._sources.items()
                 if s.temporality == "INSTANT" and s.unit in _POWER_UNIT_TO_WATTS
             }
-            self._client.start_capture(self._run_id, self.interval_ms, self.source_ids)
+            if self._milestone_only:
+                self._client.start_capture(
+                    self._run_id,
+                    0,
+                    self.source_ids,
+                    on_raw_batch=self._on_callback_batch,
+                    event_reads=True,
+                )
+            else:
+                self._client.start_capture(
+                    self._run_id, self.interval_ms, self.source_ids
+                )
         except BaseException:
             self._client.close()
             self._client = None
             raise
-        self._reader = threading.Thread(target=self._read_loop, daemon=True)
-        self._reader.start()
+        if not self._milestone_only:
+            self._reader = threading.Thread(target=self._read_loop, daemon=True)
+            self._reader.start()
 
         if not self._first_batch.wait(self.first_sample_timeout_s):
             self.stop()
             raise WattchError(
                 f"no samples from daemon within {self.first_sample_timeout_s}s"
             )
+        if self._reader_error is not None:
+            error = self._reader_error
+            self._reader_error = None
+            self._client.close()
+            self._client = None
+            raise WattchError(f"capture reader failed: {error}") from error
         self._mark(tag)
 
     def record(self, tag: str) -> None:
         if self._client is None:
             raise WattchError("meter is not running")
+        if self._milestone_only:
+            self._milestone_seq += 1
+            self._client.record_event(
+                self._run_id,
+                f"milestone-{self._milestone_seq}",
+                "MILESTONE",
+                {"tag": tag},
+            )
         self._mark(tag)
 
     def stop(self) -> None:
         if self._client is None:
+            return
+        if self._milestone_only:
+            try:
+                ack, _ = self._client.stop_capture(self._run_id)
+                self._stop_ack = ack
+            finally:
+                self._client.close()
+                self._client = None
+                self._reader = None
+            if self._reader_error is not None:
+                error = self._reader_error
+                self._reader_error = None
+                raise WattchError(f"capture reader failed: {error}") from error
+            self._mark("__stop__")
             return
         # Wait for one sample taken after this instant so the final marker
         # covers all work done before stop(). Without this, phases shorter
@@ -316,6 +414,14 @@ class EnergyMeter:
                     return
             time.sleep(self.interval_ms / 2000.0)
 
+    def _on_callback_batch(self, batch: RawSampleBatch) -> None:
+        try:
+            self._ingest(batch)
+        except Exception as exc:
+            self._reader_error = exc
+        finally:
+            self._first_batch.set()
+
     def _mark(self, tag: str) -> None:
         with self._lock:
             self._markers.append(
@@ -325,6 +431,9 @@ class EnergyMeter:
                     cumulative=dict(self._latest),
                     monotonic_ns=self._latest_ns,
                     instant_joules=dict(self._instant_joules),
+                    wrap_counts=dict(self._latest_wraps),
+                    discontinuity_counts=dict(self._discontinuity_counts),
+                    wrap_discontinuous=set(self._latest_discontinuous),
                 )
             )
 
@@ -359,6 +468,15 @@ class EnergyMeter:
                     )
                 value = sample.numeric_value
                 self._latest[sample.source_id] = value
+                if sample.wrap_count is not None:
+                    self._latest_wraps[sample.source_id] = sample.wrap_count
+                if sample.wrap_discontinuous:
+                    self._latest_discontinuous.add(sample.source_id)
+                    self._discontinuity_counts[sample.source_id] = (
+                        self._discontinuity_counts.get(sample.source_id, 0) + 1
+                    )
+                else:
+                    self._latest_discontinuous.discard(sample.source_id)
                 self._latest_ns = max(self._latest_ns, sample.monotonic_ns)
                 if sample.source_id in self._instant_joules:
                     watts = value * _POWER_UNIT_TO_WATTS[
@@ -395,7 +513,19 @@ class EnergyMeter:
                 end_value = end.cumulative.get(source_id)
                 if start_value is None or end_value is None:
                     continue
-                delta = cumulative_delta(start_value, end_value, descriptor.max_value)
+                discontinuous = (
+                    source_id in end.wrap_discontinuous
+                    or end.discontinuity_counts.get(source_id, 0)
+                    > begin.discontinuity_counts.get(source_id, 0)
+                )
+                delta = cumulative_delta(
+                    start_value,
+                    end_value,
+                    descriptor.max_value,
+                    wrap_count_start=begin.wrap_counts.get(source_id),
+                    wrap_count_end=end.wrap_counts.get(source_id),
+                    wrap_discontinuous=discontinuous,
+                )
                 energy[descriptor.source_path] = delta * scale
 
             estimated: dict[str, float] = {}

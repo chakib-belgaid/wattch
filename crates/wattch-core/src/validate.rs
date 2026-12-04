@@ -393,6 +393,8 @@ mod tests {
                 sequence_no,
                 monotonic_ns: sequence_no * 10,
                 value: RawValue::I64(1),
+                wrap_count: None,
+                wrap_discontinuous: false,
             }],
         }
     }

@@ -4,11 +4,11 @@ Frame layout (little-endian):
 
     magic            4 bytes  b"WCH0"
     wire major       u16      0
-    wire minor       u16      2
+    wire minor       u16      3
     frame kind       u16
     flags            u16
     payload length   u32
-    payload          length bytes (JSON in v0.1 and v0.2)
+    payload          length bytes (JSON in v0.1, v0.2, and v0.3)
 """
 
 from __future__ import annotations
@@ -23,7 +23,7 @@ from .errors import WattchConnectionError, WattchProtocolError
 MAGIC = b"WCH0"
 HEADER_LEN = 16
 WIRE_VERSION_MAJOR = 0
-WIRE_VERSION_MINOR = 2
+WIRE_VERSION_MINOR = 3
 MIN_READABLE_WIRE_VERSION_MINOR = 1
 MAX_PAYLOAD_LEN = 16 * 1024 * 1024
 # Offline migration bound for historical v0.1 trace batches. Live socket I/O

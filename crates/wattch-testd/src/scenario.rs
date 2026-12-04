@@ -327,6 +327,8 @@ impl SyntheticSource {
             sequence_no: tick,
             monotonic_ns: self.timestamp.timestamp_at(tick, tick_ns),
             value: RawValue::F64(self.behavior.value_at(tick)),
+            wrap_count: None,
+            wrap_discontinuous: false,
         })
     }
 

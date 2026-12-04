@@ -123,6 +123,14 @@ message RawSample {
     sint64 i64 = 5;
     bytes raw = 6;
   }
+
+  // Optional daemon-tracked hardware counter wrap count (protocol 0.3.0, ADR 0003).
+  // Reported beside the untouched raw counter value; absent for sources without a wrap guard.
+  optional uint64 wrap_count = 7;
+
+  // Set when the daemon's wrap guard experienced a discontinuity (e.g. host suspend or
+  // overrun) and wrap_count may have missed one or more wraps.
+  bool wrap_discontinuous = 8;
 }
 
 message RawSampleBatch {

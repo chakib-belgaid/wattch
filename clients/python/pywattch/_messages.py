@@ -9,7 +9,7 @@ from typing import Any, Mapping
 from ._frames import FrameKind
 from .errors import WattchProtocolError
 
-PROTOCOL_VERSION = "0.2.1"
+PROTOCOL_VERSION = "0.3.0"
 
 
 @dataclass(frozen=True)
@@ -82,6 +82,8 @@ class RawSample:
     sequence_no: int
     monotonic_ns: int
     value: float | int | bytes
+    wrap_count: int | None = None
+    wrap_discontinuous: bool = False
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "RawSample":
@@ -95,11 +97,24 @@ class RawSample:
             value = bytes(raw_value["value"])
         else:
             raise WattchProtocolError(f"unknown raw value type {value_type!r}")
+        raw_wrap_count = data.get("wrap_count")
+        if raw_wrap_count is not None:
+            if isinstance(raw_wrap_count, bool) or not isinstance(raw_wrap_count, int):
+                raise WattchProtocolError(
+                    f"wrap_count must be an integer, got {raw_wrap_count!r}"
+                )
+        raw_discontinuous = data.get("wrap_discontinuous", False)
+        if not isinstance(raw_discontinuous, bool):
+            raise WattchProtocolError(
+                f"wrap_discontinuous must be a bool, got {raw_discontinuous!r}"
+            )
         return cls(
             source_id=data["source_id"],
             sequence_no=data["sequence_no"],
             monotonic_ns=data["monotonic_ns"],
             value=value,
+            wrap_count=raw_wrap_count,
+            wrap_discontinuous=raw_discontinuous,
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -111,12 +126,17 @@ class RawSample:
             value = {"type": "f64", "value": self.value}
         else:
             value = {"type": "bytes", "value": list(self.value)}
-        return {
+        result: dict[str, Any] = {
             "source_id": self.source_id,
             "sequence_no": self.sequence_no,
             "monotonic_ns": self.monotonic_ns,
             "value": value,
         }
+        if self.wrap_count is not None:
+            result["wrap_count"] = self.wrap_count
+        if self.wrap_discontinuous:
+            result["wrap_discontinuous"] = True
+        return result
 
     @property
     def numeric_value(self) -> float:

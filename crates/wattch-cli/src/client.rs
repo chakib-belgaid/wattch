@@ -186,11 +186,6 @@ impl WattchClient {
         source_ids: &[u32],
     ) -> Result<CaptureSession<'_>, ClientError> {
         validate_run_id(run_id).map_err(|reason| ClientError::Protocol(reason.to_string()))?;
-        if interval_ms == 0 {
-            return Err(ClientError::Protocol(
-                "interval_ms must be non-zero".to_string(),
-            ));
-        }
 
         let advertised_ids: BTreeSet<u32> = self
             .hello
@@ -224,7 +219,7 @@ impl WattchClient {
                 run_id: run_id.to_string(),
                 interval_ms,
                 source_ids: source_ids.to_vec(),
-                event_reads: false,
+                event_reads: interval_ms == 0,
             }),
         )?;
 
@@ -711,14 +706,14 @@ mod version_tests {
     #[test]
     fn live_protocol_accepts_same_major_minor_patch_versions() {
         assert!(compatible_version(PROTOCOL_VERSION));
-        assert!(compatible_version("0.2.99"));
+        assert!(compatible_version("0.3.99"));
     }
 
     #[test]
     fn live_protocol_rejects_other_or_malformed_versions() {
-        assert!(!compatible_version("0.1.99"));
-        assert!(!compatible_version("0.3.0"));
-        assert!(!compatible_version("1.2.0"));
+        assert!(!compatible_version("0.2.99"));
+        assert!(!compatible_version("0.4.0"));
+        assert!(!compatible_version("1.3.0"));
         assert!(!compatible_version(""));
         assert!(!compatible_version("garbage"));
     }

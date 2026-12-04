@@ -149,6 +149,14 @@ pub enum RawValue {
     Bytes(Vec<u8>),
 }
 
+/// Descriptor label recording the daemon's internal wrap-guard interval in
+/// milliseconds for wrap-tracked cumulative sources such as `linux-rapl`.
+pub const WRAP_GUARD_INTERVAL_MS_LABEL: &str = "wattch.wrap_guard_interval_ms";
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 /// Hot-path sample. No strings. No metadata. No derived claims.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RawSample {
@@ -156,6 +164,15 @@ pub struct RawSample {
     pub sequence_no: u64,
     pub monotonic_ns: u64,
     pub value: RawValue,
+    /// Optional daemon-tracked wrap count for cumulative counters that wrap
+    /// silently in hardware (e.g. 32-bit powercap RAPL). Kept separate so
+    /// `value` remains the untouched raw counter reading.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wrap_count: Option<u64>,
+    /// True if the daemon's wrap guard detected a suspend jump or missed its
+    /// safe polling window so wraps may have been missed.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub wrap_discontinuous: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

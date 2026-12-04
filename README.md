@@ -21,7 +21,7 @@ What did this software version cause the system to do?
 
 That covers direct energy and runtime, and over time wakeups, C-state behaviour, scheduling effects, idle recovery, and AI-specific spans such as requests, tokens, tool calls and agent steps.
 
-> **Status: v0.2.1, active development.** Protocol v0.2.1 (with daemon-stamped events and opt-in event-time reads), the `linux-rapl`, `linux-perf-rapl`, `apple-powermetrics`, Linux OS telemetry, and `synthetic` backends, the `wattch` CLI (`sources`, `capture`, `run`, `inspect`, `validate`), `wattch-mcp`, and `pywattch` work end to end. APIs and the wire format may still change before v1.0.
+> **Status: v0.3.0, active development.** Protocol v0.3.0 (with daemon-stamped events, milestone-only capture via `--interval-ms 0`, and daemon-tracked RAPL `wrap_count` beside raw counters), the `linux-rapl`, `linux-perf-rapl`, `apple-powermetrics`, Linux OS telemetry, and `synthetic` backends, the `wattch` CLI (`sources`, `capture`, `run`, `inspect`, `validate`), `wattch-mcp`, and `pywattch` work end to end. APIs and the wire format may still change before v1.0.
 
 ## Why a daemon?
 
@@ -103,13 +103,13 @@ cargo run -p wattch-testd -- --scenario examples/scenarios/laptop_cpu_gpu_nested
 
 **Raw evidence first.** Every sample belongs to a source descriptor that says what the value means (unit, counter vs. instant, hierarchy, wrap range). Traces are written as replayable artifacts, so analysis can be re-run later.
 
-**Protocol first.** Protocol v0.2.1 runs over local Unix sockets (binary frames, JSON payloads, daemon-stamped events, opt-in event reads, and v0.1 trace readability). Rules and invariants: [docs/protocol-v0.md](docs/protocol-v0.md); schema draft: [proto/wattch/v0/wattch.proto](proto/wattch/v0/wattch.proto); rationale: [docs/decisions/0001-protocol-first.md](docs/decisions/0001-protocol-first.md) and [docs/decisions/0002-perf-rapl-and-fixed-point-unit.md](docs/decisions/0002-perf-rapl-and-fixed-point-unit.md).
+**Protocol first.** Protocol v0.3.0 runs over local Unix sockets (binary frames, JSON payloads, daemon-stamped events, milestone-only capture with `interval_ms = 0`, sibling `wrap_count` tracking, and v0.1/v0.2 trace readability). Rules and invariants: [docs/protocol-v0.md](docs/protocol-v0.md); schema draft: [proto/wattch/v0/wattch.proto](proto/wattch/v0/wattch.proto); rationale: [docs/decisions/0001-protocol-first.md](docs/decisions/0001-protocol-first.md), [docs/decisions/0002-perf-rapl-and-fixed-point-unit.md](docs/decisions/0002-perf-rapl-and-fixed-point-unit.md), and [docs/decisions/0003-milestone-mode-and-wrap-count.md](docs/decisions/0003-milestone-mode-and-wrap-count.md).
 
 ## Repository layout
 
 ```text
 crates/wattch-core       domain model: sources, units, evidence classes, samples, manifests, validation
-crates/wattch-protocol   frame envelope, typed v0.2.1 messages, v0.1 trace decoding, stream helpers
+crates/wattch-protocol   frame envelope, typed v0.3.0 messages, v0.1/v0.2 trace decoding, stream helpers
 crates/wattch-daemon     shared daemon runtime: socket server, sessions, event reads, batching, peer checks
 crates/wattch-powerd     powermeter daemon: linux-rapl, linux-perf-rapl, apple-powermetrics, linux-os, synthetic
 crates/wattch-testd      deterministic daemon serving scenario files

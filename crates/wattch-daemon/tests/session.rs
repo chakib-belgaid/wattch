@@ -1869,3 +1869,202 @@ fn stop_capture_wakes_long_interval_producer_immediately() {
     );
     handle.shutdown();
 }
+
+#[test]
+fn milestone_only_mode_emits_start_milestone_and_stop_without_periodic_ticks() {
+    let (handle, socket_path) = start_server("milestone-only");
+    let mut stream = UnixStream::connect(&socket_path).unwrap();
+    hello(&mut stream);
+
+    write_message(
+        &mut stream,
+        &Message::StartCapture(StartCapture {
+            run_id: "milestone-run".to_string(),
+            interval_ms: 0,
+            source_ids: vec![1],
+            event_reads: false,
+        }),
+    )
+    .unwrap();
+    match read_message(&mut stream).unwrap() {
+        Message::StartCaptureAck(ack) => {
+            assert_eq!(ack.run_id, "milestone-run");
+            assert!(
+                ack.event_reads,
+                "milestone-only mode must enable event_reads automatically"
+            );
+        }
+        other => panic!("expected StartCaptureAck, got {other:?}"),
+    }
+
+    // Opening START batch arrives immediately.
+    let opening = match read_message(&mut stream).unwrap() {
+        Message::RawSampleBatch(batch) => batch,
+        other => panic!("expected opening RawSampleBatch, got {other:?}"),
+    };
+    assert_eq!(opening.batch_sequence_no, 0);
+
+    // Wait longer than min_interval_ms; no periodic batch may arrive.
+    std::thread::sleep(default_read_spacing() + SPACING_MARGIN);
+
+    write_message(
+        &mut stream,
+        &Message::RecordEvent(RecordEvent {
+            run_id: "milestone-run".to_string(),
+            event_id: "mid".to_string(),
+            kind: "MILESTONE".to_string(),
+            labels: BTreeMap::new(),
+        }),
+    )
+    .unwrap();
+    let milestone_batch = match read_message(&mut stream).unwrap() {
+        Message::RawSampleBatch(batch) => batch,
+        other => panic!("expected milestone RawSampleBatch, got {other:?}"),
+    };
+    assert_eq!(milestone_batch.batch_sequence_no, 1);
+    let event_batch = match read_message(&mut stream).unwrap() {
+        Message::EventBatch(batch) => batch,
+        other => panic!("expected EventBatch, got {other:?}"),
+    };
+    assert_eq!(
+        event_batch.events[0]
+            .read
+            .as_ref()
+            .unwrap()
+            .batch_sequence_no,
+        1
+    );
+    assert!(matches!(
+        read_message(&mut stream).unwrap(),
+        Message::RecordEventAck(_)
+    ));
+
+    // Closing STOP batch arrives right before StopCaptureAck.
+    write_message(
+        &mut stream,
+        &Message::StopCapture(StopCapture {
+            run_id: "milestone-run".to_string(),
+        }),
+    )
+    .unwrap();
+    let closing = match read_message(&mut stream).unwrap() {
+        Message::RawSampleBatch(batch) => batch,
+        other => panic!("expected closing RawSampleBatch on StopCapture, got {other:?}"),
+    };
+    assert_eq!(closing.batch_sequence_no, 2);
+    match read_message(&mut stream).unwrap() {
+        Message::StopCaptureAck(ack) => {
+            assert_eq!(ack.batches_sent, 3);
+            assert_eq!(ack.samples_sent, 3);
+        }
+        other => panic!("expected StopCaptureAck, got {other:?}"),
+    }
+    handle.shutdown();
+}
+
+#[test]
+fn milestone_only_mode_rejects_interval_average_sources() {
+    struct IntervalBackend {
+        descriptors: Vec<SourceDescriptor>,
+    }
+    impl SampleBackend for IntervalBackend {
+        fn descriptors(&self) -> &[SourceDescriptor] {
+            &self.descriptors
+        }
+        fn sample(&mut self) -> Vec<(u32, RawValue)> {
+            vec![]
+        }
+    }
+
+    let socket_path = std::env::temp_dir().join(format!(
+        "wattch-daemon-test-milestone-interval-{}.sock",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&socket_path);
+    let mut avg_labels = BTreeMap::new();
+    avg_labels.insert(
+        wattch_core::INTERVAL_DURATION_SOURCE_UID_LABEL.to_string(),
+        "test://node/dur".to_string(),
+    );
+    avg_labels.insert(
+        wattch_core::INTERVAL_ANCHOR_LABEL.to_string(),
+        wattch_core::INTERVAL_ENDS_AT_DAEMON_RECEIPT_TIMESTAMP.to_string(),
+    );
+    let descriptors = vec![
+        SourceDescriptor {
+            local_source_id: 1,
+            source_uid: "test://node/dur".to_string(),
+            node_id: "node-test".to_string(),
+            backend: "test".to_string(),
+            kind: SourceKind::SampleIntervalDuration,
+            unit: Unit::Nanosecond,
+            temporality: Temporality::Delta,
+            evidence_class: EvidenceClass::ToolDerivedEstimate,
+            source_path: "test/dur".to_string(),
+            parent_source_uid: None,
+            clock_domain: "monotonic".to_string(),
+            sampling_mode: SamplingMode::Periodic,
+            nominal_period_ns: Some(1_000_000_000),
+            max_value: None,
+            resolution: None,
+            labels: BTreeMap::new(),
+        },
+        SourceDescriptor {
+            local_source_id: 2,
+            source_uid: "test://node/cpu_power".to_string(),
+            node_id: "node-test".to_string(),
+            backend: "test".to_string(),
+            kind: SourceKind::CpuPower,
+            unit: Unit::Milliwatt,
+            temporality: Temporality::IntervalAverage,
+            evidence_class: EvidenceClass::ToolDerivedEstimate,
+            source_path: "test/cpu_power".to_string(),
+            parent_source_uid: None,
+            clock_domain: "monotonic".to_string(),
+            sampling_mode: SamplingMode::Periodic,
+            nominal_period_ns: Some(1_000_000_000),
+            max_value: None,
+            resolution: None,
+            labels: avg_labels,
+        },
+    ];
+    let handle = spawn(
+        ServerConfig {
+            socket: SocketSource::Bind(socket_path.clone()),
+            identity: DaemonIdentity {
+                daemon_name: "wattch-daemon-test".to_string(),
+                daemon_version: "0.3.0".to_string(),
+                node_id: "node-test".to_string(),
+            },
+            peer_policy: PeerPolicy::with_grants(&[], &[]),
+            limits: Default::default(),
+        },
+        move || {
+            Box::new(IntervalBackend {
+                descriptors: descriptors.clone(),
+            })
+        },
+    )
+    .unwrap();
+
+    let mut stream = UnixStream::connect(&socket_path).unwrap();
+    hello(&mut stream);
+    write_message(
+        &mut stream,
+        &Message::StartCapture(StartCapture {
+            run_id: "bad-milestone".to_string(),
+            interval_ms: 0,
+            source_ids: vec![],
+            event_reads: true,
+        }),
+    )
+    .unwrap();
+    match read_message(&mut stream).unwrap() {
+        Message::Error(err) => {
+            assert_eq!(err.code, error_codes::INVALID_REQUEST);
+            assert!(err.message.contains("INTERVAL_AVERAGE"));
+        }
+        other => panic!("expected INVALID_REQUEST for INTERVAL_AVERAGE, got {other:?}"),
+    }
+    handle.shutdown();
+}

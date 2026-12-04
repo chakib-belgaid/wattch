@@ -14,6 +14,8 @@ pub struct AcquiredReading {
     pub local_source_id: u32,
     pub value: RawValue,
     pub acquired_at: Instant,
+    pub wrap_count: Option<u64>,
+    pub wrap_discontinuous: bool,
 }
 
 impl AcquiredReading {
@@ -22,7 +24,15 @@ impl AcquiredReading {
             local_source_id,
             value,
             acquired_at,
+            wrap_count: None,
+            wrap_discontinuous: false,
         }
+    }
+
+    pub fn with_wrap(mut self, wrap_count: u64, wrap_discontinuous: bool) -> Self {
+        self.wrap_count = Some(wrap_count);
+        self.wrap_discontinuous = wrap_discontinuous;
+        self
     }
 }
 

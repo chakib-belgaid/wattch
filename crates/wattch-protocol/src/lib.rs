@@ -11,4 +11,4 @@ pub mod messages;
 pub mod socket;
 
 pub const PROTOCOL_NAME: &str = "wattch";
-pub const PROTOCOL_VERSION: &str = "0.2.1";
+pub const PROTOCOL_VERSION: &str = "0.3.0";

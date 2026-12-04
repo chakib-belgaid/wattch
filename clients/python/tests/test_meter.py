@@ -186,3 +186,81 @@ class TestDecoratorAndContext:
             time.sleep(0.04)
 
         assert [s.tag for s in traces[0]] == ["setup", "work"]
+
+
+def test_cumulative_delta_uses_authoritative_multi_wrap_count():
+    # 3 wraps across a 1_000_000 uJ counter: 3 * 1_000_000 + (200 - 900) = 2_999_300
+    assert (
+        cumulative_delta(
+            900.0,
+            200.0,
+            1_000_000.0,
+            wrap_count_start=1,
+            wrap_count_end=4,
+        )
+        == 2_999_300.0
+    )
+    # Multiple wraps where end >= start still adds full wrap multiples.
+    assert (
+        cumulative_delta(
+            100.0,
+            500.0,
+            1_000_000.0,
+            wrap_count_start=0,
+            wrap_count_end=2,
+        )
+        == 2_000_400.0
+    )
+    # Discontinuous wrap guard refuses to guess.
+    with pytest.raises(WattchError, match="discontinuity"):
+        cumulative_delta(
+            100.0,
+            500.0,
+            1_000_000.0,
+            wrap_count_start=0,
+            wrap_count_end=0,
+            wrap_discontinuous=True,
+        )
+    # Regression with unchanged wrap_count raises.
+    with pytest.raises(WattchError, match="unchanged wrap_count"):
+        cumulative_delta(
+            500.0,
+            100.0,
+            1_000_000.0,
+            wrap_count_start=2,
+            wrap_count_end=2,
+        )
+
+
+def test_milestone_only_meter_captures_exact_boundaries_and_multi_wraps():
+    from conftest import FakeDaemon, MICROJOULE_DESCRIPTOR
+
+    # Three batches total: start (tick 0), record("phase2") (tick 1), stop (tick 2).
+    # Simulate 2 hardware wraps between tick 0 and tick 1, and 0 wraps between tick 1 and tick 2.
+    readings = [
+        [(1, {"type": "i64", "value": 900_000}, {"wrap_count": 0})],
+        [(1, {"type": "i64", "value": 100_000}, {"wrap_count": 2})],
+        [(1, {"type": "i64", "value": 350_000}, {"wrap_count": 2})],
+    ]
+
+    def value_fn(tick: int):
+        return readings[min(tick, len(readings) - 1)]
+
+    daemon = FakeDaemon(descriptors=[MICROJOULE_DESCRIPTOR], value_fn=value_fn)
+    try:
+        meter = EnergyMeter(socket_path=daemon.socket_path, interval_ms=0)
+        meter.start(tag="phase1")
+        time.sleep(0.05)
+        meter.record(tag="phase2")
+        time.sleep(0.05)
+        meter.stop()
+        trace = meter.get_trace()
+        assert len(trace) == 2
+        # phase1: (2 - 0) * 1_000_000 + (100_000 - 900_000) = 1_200_000 uJ = 1.2 J
+        assert trace[0].tag == "phase1"
+        assert trace[0].total_joules == pytest.approx(1.2)
+        # phase2: (2 - 2) * 1_000_000 + (350_000 - 100_000) = 250_000 uJ = 0.25 J
+        assert trace[1].tag == "phase2"
+        assert trace[1].total_joules == pytest.approx(0.25)
+    finally:
+        daemon.close()

@@ -104,6 +104,8 @@ fn raw_batch(run_id: &str, batch_sequence_no: u64, sequence_no: u64) -> RawSampl
             sequence_no,
             monotonic_ns: sequence_no * 1_000,
             value: RawValue::I64(sequence_no as i64),
+            wrap_count: None,
+            wrap_discontinuous: false,
         }],
     }
 }
@@ -504,7 +506,7 @@ fn rust_client_accepts_a_patch_compatible_daemon_handshake() {
             &Message::HelloResponse(HelloResponse {
                 daemon_name: "patch-daemon".to_string(),
                 daemon_version: "test".to_string(),
-                protocol_version: "0.2.99".to_string(),
+                protocol_version: "0.3.99".to_string(),
                 node_id: "node-cli".to_string(),
                 clock_instance_id: "patch-clock".to_string(),
                 sources: vec![descriptor(1, "cpu/package/0/energy")],
@@ -515,7 +517,7 @@ fn rust_client_accepts_a_patch_compatible_daemon_handshake() {
     });
 
     let client = WattchClient::connect(&socket_path).unwrap();
-    assert_eq!(client.hello().protocol_version, "0.2.99");
+    assert_eq!(client.hello().protocol_version, "0.3.99");
     drop(client);
     server.join().unwrap();
     let _ = std::fs::remove_file(&socket_path);
