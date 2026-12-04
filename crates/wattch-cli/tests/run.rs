@@ -970,3 +970,63 @@ fn existing_run_is_create_only_and_never_executes_the_second_target() {
 
     let _ = std::fs::remove_dir_all(out);
 }
+
+#[test]
+fn run_milestone_only_mode_captures_fast_command_without_periodic_ticks() {
+    let (_server, socket) = start_server("milestone-run", BackendShape::Cumulative);
+    let out = output_root("milestone-run-out");
+    let started = std::time::Instant::now();
+    let output = Command::new(env!("CARGO_BIN_EXE_wattch"))
+        .arg("run")
+        .arg("--socket")
+        .arg(&socket)
+        .arg("--out")
+        .arg(&out)
+        .arg("--interval-ms")
+        .arg("0")
+        .arg("--run-id")
+        .arg("run-milestone-only")
+        .arg("--json")
+        .arg("--")
+        .args(["/bin/sh", "-c", "sleep 0.05"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    // Must complete promptly without hitting any 5 s periodic tail timeout.
+    assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    let result = summary(&output);
+    let run_dir = PathBuf::from(result["run_dir"].as_str().unwrap());
+    let batches = result["batches"].as_u64().unwrap();
+    // Opening batch + event reads for TARGET_SPAWN/EXEC/EXIT (subject to spacing)
+    // + closing batch: bounded and tiny (never periodic).
+    assert!(
+        (2..=5).contains(&batches),
+        "unexpected batch count: {batches}"
+    );
+
+    let target_exit_ns = replayed_events(&run_dir)
+        .into_iter()
+        .find(|event| event.kind == "TARGET_EXIT")
+        .unwrap()
+        .monotonic_ns;
+    let mut last_sample_ns = 0;
+    replay_trace(&run_dir, |batch| {
+        for sample in batch.samples {
+            last_sample_ns = last_sample_ns.max(sample.monotonic_ns);
+        }
+    })
+    .unwrap();
+    assert!(
+        last_sample_ns >= target_exit_ns,
+        "closing batch ({last_sample_ns}) must cover TARGET_EXIT ({target_exit_ns})"
+    );
+    let lifecycle = inspect_run(&run_dir).unwrap().command_lifecycle.unwrap();
+    assert_eq!(lifecycle.status, CommandLifecycleStatus::Complete);
+
+    let _ = std::fs::remove_dir_all(out);
+}

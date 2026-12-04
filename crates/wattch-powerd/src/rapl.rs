@@ -18,12 +18,24 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{mpsc, Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime};
 use thiserror::Error;
 use tracing::warn;
 use wattch_core::{
     EvidenceClass, RawValue, SamplingMode, SourceDescriptor, SourceKind, Temporality, Unit,
+    WRAP_GUARD_INTERVAL_MS_LABEL,
 };
-use wattch_daemon::SampleBackend;
+use wattch_daemon::{AcquiredReading, SampleBackend};
+
+/// Conservative package power ceiling (500 W in microwatts) used whenever
+/// powercap constraints are absent, unlocked, or lower than 500 W.
+const CONSERVATIVE_MAX_POWER_UW: u64 = 500_000_000;
+const WRAP_GUARD_SAFETY_FACTOR: u128 = 3;
+const MIN_WRAP_GUARD_INTERVAL: Duration = Duration::from_secs(5);
+const MAX_WRAP_GUARD_INTERVAL: Duration = Duration::from_secs(3600);
+const SUSPEND_DRIFT_TOLERANCE: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum DriverNamespace {
@@ -91,6 +103,39 @@ struct Zone {
     id_segments: Vec<u32>,
     name: String,
     max_energy_range_uj: Option<u64>,
+    max_power_uw: u64,
+}
+
+fn read_zone_max_power_uw(zone_dir: &Path) -> u64 {
+    let mut ceiling = CONSERVATIVE_MAX_POWER_UW;
+    let Ok(entries) = fs::read_dir(zone_dir) else {
+        return ceiling;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with("constraint_")
+            && (name.ends_with("_power_limit_uw") || name.ends_with("_max_power_uw"))
+        {
+            if let Ok(uw) = read_u64(&entry.path()) {
+                if uw > ceiling {
+                    ceiling = uw;
+                }
+            }
+        }
+    }
+    ceiling
+}
+
+fn compute_wrap_windows(max_energy_range_uj: u64, max_power_uw: u64) -> (Duration, Duration) {
+    let p_max = max_power_uw.max(CONSERVATIVE_MAX_POWER_UW) as u128;
+    // max_energy_range_uj [uJ] / p_max [uW] = seconds; multiply by 1e9 for ns.
+    let safe_ns = (u128::from(max_energy_range_uj) * 1_000_000_000) / p_max;
+    let max_safe_window = Duration::from_nanos(safe_ns.min(u128::from(u64::MAX)) as u64);
+    let raw_guard_ns = safe_ns / WRAP_GUARD_SAFETY_FACTOR;
+    let guard_interval = Duration::from_nanos(raw_guard_ns.min(u128::from(u64::MAX)) as u64)
+        .clamp(MIN_WRAP_GUARD_INTERVAL, MAX_WRAP_GUARD_INTERVAL);
+    (max_safe_window, guard_interval)
 }
 
 /// Find RAPL zones (`intel-rapl:N` and `intel-rapl:N:M` directories,
@@ -158,6 +203,7 @@ fn scan_zones(root: &Path) -> Result<Vec<Zone>, RaplError> {
             }
             let name = read_trimmed(&path.join("name"))?;
             let max_energy_range_uj = read_u64(&path.join("max_energy_range_uj")).ok();
+            let max_power_uw = read_zone_max_power_uw(&path);
             stack.push(path.clone());
             zones.push(Zone {
                 dir: path,
@@ -165,6 +211,7 @@ fn scan_zones(root: &Path) -> Result<Vec<Zone>, RaplError> {
                 id_segments,
                 name,
                 max_energy_range_uj,
+                max_power_uw,
             });
         }
     }
@@ -228,24 +275,140 @@ fn source_path_for(zone: &Zone) -> String {
     )
 }
 
+#[derive(Debug)]
+struct TrackedZone {
+    source_id: u32,
+    energy_file: PathBuf,
+    max_safe_window: Option<Duration>,
+    last_raw: Option<u64>,
+    wrap_count: u64,
+    discontinuous: bool,
+    last_read_mono: Option<Instant>,
+    last_read_wall: Option<SystemTime>,
+}
+
+#[derive(Debug)]
+struct RaplSharedState {
+    zones: Mutex<Vec<TrackedZone>>,
+    guard_stop: Mutex<Option<mpsc::Sender<()>>>,
+    guard_thread: Mutex<Option<thread::JoinHandle<()>>>,
+}
+
+impl RaplSharedState {
+    fn sample_all(&self) -> Vec<AcquiredReading> {
+        let mut zones = self
+            .zones
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut readings = Vec::with_capacity(zones.len());
+        for zone in zones.iter_mut() {
+            match read_u64(&zone.energy_file) {
+                Ok(raw) => match i64::try_from(raw) {
+                    Ok(raw_i64) => {
+                        let now_mono = Instant::now();
+                        let now_wall = SystemTime::now();
+                        if let (Some(prev_mono), Some(prev_wall)) =
+                            (zone.last_read_mono, zone.last_read_wall)
+                        {
+                            let mono_elapsed = now_mono.saturating_duration_since(prev_mono);
+                            if let Some(max_safe) = zone.max_safe_window {
+                                if mono_elapsed > max_safe {
+                                    zone.discontinuous = true;
+                                }
+                            }
+                            if let Ok(wall_elapsed) = now_wall.duration_since(prev_wall) {
+                                if wall_elapsed > mono_elapsed + SUSPEND_DRIFT_TOLERANCE {
+                                    zone.discontinuous = true;
+                                }
+                            }
+                        }
+                        // Strict `<` (never `<=`): idle domains and sub-1 ms
+                        // reads legitimately return equal raw values.
+                        if let Some(prev_raw) = zone.last_raw {
+                            if raw < prev_raw && !zone.discontinuous {
+                                zone.wrap_count = zone.wrap_count.saturating_add(1);
+                            }
+                        }
+                        zone.last_raw = Some(raw);
+                        zone.last_read_mono = Some(now_mono);
+                        zone.last_read_wall = Some(now_wall);
+
+                        let mut reading =
+                            AcquiredReading::new(zone.source_id, RawValue::I64(raw_i64), now_mono);
+                        if zone.max_safe_window.is_some() {
+                            reading = reading.with_wrap(zone.wrap_count, zone.discontinuous);
+                        }
+                        readings.push(reading);
+                    }
+                    Err(_) => {
+                        warn!(
+                            source_id = zone.source_id,
+                            value = raw,
+                            "skipping RAPL counter that exceeds the i64 sample range"
+                        );
+                    }
+                },
+                Err(err) => {
+                    warn!(
+                        source_id = zone.source_id,
+                        error = %err,
+                        "skipping unreadable RAPL zone"
+                    );
+                }
+            }
+        }
+        readings
+    }
+}
+
+impl Drop for RaplSharedState {
+    fn drop(&mut self) {
+        if let Some(tx) = self
+            .guard_stop
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+        {
+            let _ = tx.send(());
+        }
+        if let Some(handle) = self
+            .guard_thread
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+        {
+            let _ = handle.join();
+        }
+    }
+}
+
 /// RAPL backend: one source per powercap zone, cumulative microjoules.
 ///
-/// Cheaply `Clone`: both fields are plain `Vec`s of already-probed data, no
-/// open file handles or filesystem state. This lets callers scan the
-/// powercap tree once (e.g. at startup) and hand every connection its own
-/// clone instead of re-scanning per connection.
+/// Cheaply `Clone`: clones share one daemon-wide wrap-guard tracker and
+/// background guard thread, keeping wrap counts consistent across concurrent
+/// captures while emitting zero periodic wire samples in milestone-only mode.
 #[derive(Clone, Debug)]
 pub struct RaplBackend {
     descriptors: Vec<SourceDescriptor>,
-    energy_files: Vec<(u32, PathBuf)>,
+    shared: Arc<RaplSharedState>,
 }
 
 impl RaplBackend {
     pub fn new(powercap_root: &Path, node_id: &str) -> Result<Self, RaplError> {
+        Self::new_with_guard_override(powercap_root, node_id, None)
+    }
+
+    fn new_with_guard_override(
+        powercap_root: &Path,
+        node_id: &str,
+        guard_override: Option<Duration>,
+    ) -> Result<Self, RaplError> {
         let zones = scan_zones(powercap_root)?;
 
         let mut descriptors = Vec::new();
-        let mut energy_files = Vec::new();
+        let mut tracked = Vec::new();
+        let mut min_guard: Option<Duration> = None;
+
         for (index, zone) in zones.iter().enumerate() {
             let local_source_id = index as u32 + 1;
             let parent = if zone.id_segments.len() > 1 {
@@ -266,6 +429,22 @@ impl RaplBackend {
                 zone.driver_namespace.sysfs_prefix().to_string(),
             );
 
+            let max_safe_window = if let Some(max_uj) = zone.max_energy_range_uj {
+                let (safe, guard) = compute_wrap_windows(max_uj, zone.max_power_uw);
+                let effective_guard = guard_override.unwrap_or(guard);
+                min_guard = Some(match min_guard {
+                    Some(current) => current.min(effective_guard),
+                    None => effective_guard,
+                });
+                labels.insert(
+                    WRAP_GUARD_INTERVAL_MS_LABEL.to_string(),
+                    effective_guard.as_millis().to_string(),
+                );
+                Some(safe)
+            } else {
+                None
+            };
+
             descriptors.push(SourceDescriptor {
                 local_source_id,
                 source_uid: format!("rapl://{node_id}/{identity}"),
@@ -285,12 +464,54 @@ impl RaplBackend {
                 resolution: Some(1.0),
                 labels,
             });
-            energy_files.push((local_source_id, zone.dir.join("energy_uj")));
+            tracked.push(TrackedZone {
+                source_id: local_source_id,
+                energy_file: zone.dir.join("energy_uj"),
+                max_safe_window,
+                last_raw: None,
+                wrap_count: 0,
+                discontinuous: false,
+                last_read_mono: None,
+                last_read_wall: None,
+            });
+        }
+
+        let shared = Arc::new(RaplSharedState {
+            zones: Mutex::new(tracked),
+            guard_stop: Mutex::new(None),
+            guard_thread: Mutex::new(None),
+        });
+
+        // Prime initial counter state and start one shared wrap-guard thread
+        // when at least one zone has a finite wrap range.
+        let _ = shared.sample_all();
+        if let Some(guard_interval) = min_guard {
+            let (stop_tx, stop_rx) = mpsc::channel();
+            let weak = Arc::downgrade(&shared);
+            let handle = thread::Builder::new()
+                .name("wattch-rapl-wrap-guard".to_string())
+                .spawn(move || loop {
+                    match stop_rx.recv_timeout(guard_interval) {
+                        Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                        Err(mpsc::RecvTimeoutError::Timeout) => {
+                            let Some(state) = weak.upgrade() else {
+                                break;
+                            };
+                            let _ = state.sample_all();
+                        }
+                    }
+                })
+                .ok();
+            *shared.guard_stop.lock().unwrap_or_else(|p| p.into_inner()) = Some(stop_tx);
+            *shared
+                .guard_thread
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()) = handle;
         }
 
         Ok(Self {
             descriptors,
-            energy_files,
+            shared,
         })
     }
 }
@@ -304,25 +525,14 @@ impl SampleBackend for RaplBackend {
     /// permission change) is skipped for that tick rather than aborting the
     /// capture; trace consumers see the gap.
     fn sample(&mut self) -> Vec<(u32, RawValue)> {
-        self.energy_files
-            .iter()
-            .filter_map(|(source_id, path)| match read_u64(path) {
-                Ok(value) => match i64::try_from(value) {
-                    Ok(value) => Some((*source_id, RawValue::I64(value))),
-                    Err(_) => {
-                        warn!(
-                            source_id,
-                            value, "skipping RAPL counter that exceeds the i64 sample range"
-                        );
-                        None
-                    }
-                },
-                Err(err) => {
-                    warn!(source_id, error = %err, "skipping unreadable RAPL zone");
-                    None
-                }
-            })
+        self.sample_acquired()
+            .into_iter()
+            .map(|r| (r.local_source_id, r.value))
             .collect()
+    }
+
+    fn sample_acquired(&mut self) -> Vec<AcquiredReading> {
+        self.shared.sample_all()
     }
 }
 
@@ -625,5 +835,103 @@ mod tests {
         let err = RaplBackend::new(&root, "n").unwrap_err();
         assert!(matches!(err, RaplError::NoZones(_)));
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn wrap_guard_tracks_strict_wraps_ignores_equal_reads_and_skips_errors() {
+        let root = fake_tree("wrap-strict");
+        let pkg0_energy = root.join("intel-rapl/intel-rapl:0/energy_uj");
+        let mut backend = RaplBackend::new(&root, "node-x").unwrap();
+
+        // Descriptor exposes the computed wrap-guard interval.
+        let pkg0_desc = &backend.descriptors()[0];
+        let guard_ms: u64 = pkg0_desc
+            .labels
+            .get(WRAP_GUARD_INTERVAL_MS_LABEL)
+            .expect("wrap_guard_interval_ms label")
+            .parse()
+            .unwrap();
+        assert!(guard_ms >= 5_000, "guard interval should be >= 5 s");
+
+        // Equal consecutive readings must NOT increment wrap_count (strict <).
+        let r1 = backend.sample_acquired();
+        let p1 = r1.iter().find(|r| r.local_source_id == 1).unwrap();
+        assert_eq!(p1.value, RawValue::I64(1_000_000));
+        assert_eq!(p1.wrap_count, Some(0));
+        assert!(!p1.wrap_discontinuous);
+
+        let r2 = backend.sample_acquired();
+        let p2 = r2.iter().find(|r| r.local_source_id == 1).unwrap();
+        assert_eq!(p2.value, RawValue::I64(1_000_000));
+        assert_eq!(
+            p2.wrap_count,
+            Some(0),
+            "equal reading must not count as wrap"
+        );
+
+        // Unreadable glitch must not corrupt last_raw or fabricate a wrap.
+        fs::write(&pkg0_energy, "not-a-number\n").unwrap();
+        let r_err = backend.sample_acquired();
+        assert!(!r_err.iter().any(|r| r.local_source_id == 1));
+
+        // Counter recovers above previous value -> still 0 wraps.
+        fs::write(&pkg0_energy, "2000000\n").unwrap();
+        let r3 = backend.sample_acquired();
+        let p3 = r3.iter().find(|r| r.local_source_id == 1).unwrap();
+        assert_eq!(p3.wrap_count, Some(0));
+
+        // First hardware wrap (2_000_000 -> 100_000).
+        fs::write(&pkg0_energy, "100000\n").unwrap();
+        let r4 = backend.sample_acquired();
+        let p4 = r4.iter().find(|r| r.local_source_id == 1).unwrap();
+        assert_eq!(p4.value, RawValue::I64(100_000));
+        assert_eq!(p4.wrap_count, Some(1));
+        assert!(!p4.wrap_discontinuous);
+
+        // Second hardware wrap (100_000 -> 50_000).
+        fs::write(&pkg0_energy, "50000\n").unwrap();
+        let r5 = backend.sample_acquired();
+        let p5 = r5.iter().find(|r| r.local_source_id == 1).unwrap();
+        assert_eq!(p5.value, RawValue::I64(50_000));
+        assert_eq!(p5.wrap_count, Some(2));
+
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn background_wrap_guard_tracks_wraps_silently_between_client_reads() {
+        let root = fake_tree("wrap-bg");
+        let pkg0_energy = root.join("intel-rapl/intel-rapl:0/energy_uj");
+        let mut backend =
+            RaplBackend::new_with_guard_override(&root, "node-x", Some(Duration::from_millis(15)))
+                .unwrap();
+
+        // Simulate two wraps occurring while no client is reading.
+        fs::write(&pkg0_energy, "500000\n").unwrap();
+        thread::sleep(Duration::from_millis(45));
+        fs::write(&pkg0_energy, "200000\n").unwrap();
+        thread::sleep(Duration::from_millis(45));
+
+        let readings = backend.sample_acquired();
+        let pkg0 = readings.iter().find(|r| r.local_source_id == 1).unwrap();
+        assert_eq!(pkg0.value, RawValue::I64(200_000));
+        assert_eq!(pkg0.wrap_count, Some(2));
+        assert!(!pkg0.wrap_discontinuous);
+
+        drop(backend);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn wrap_guard_formula_respects_powercap_constraints_and_floor() {
+        // 262.14 kJ @ 500 W floor, safety 3 -> ~174.76 s
+        let (safe, guard) = compute_wrap_windows(262_143_328_850, 125_000_000);
+        assert!(safe.as_secs() >= 520 && safe.as_secs() <= 530);
+        assert!(guard.as_secs() >= 170 && guard.as_secs() <= 180);
+
+        // 65.54 kJ @ 1000 W PL2, safety 3 -> ~21.8 s
+        let (safe_hi, guard_hi) = compute_wrap_windows(65_536_000_000, 1_000_000_000);
+        assert!(safe_hi.as_secs() >= 65 && safe_hi.as_secs() <= 66);
+        assert!(guard_hi.as_secs() >= 21 && guard_hi.as_secs() <= 22);
     }
 }

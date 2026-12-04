@@ -1,4 +1,4 @@
-"""Blocking Wattch protocol v0.2 client over a Unix socket."""
+"""Blocking Wattch protocol v0.3 client over a Unix socket."""
 
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ from ._messages import (
 )
 from .errors import WattchConnectionError, WattchDaemonError, WattchProtocolError
 
-__version__ = "0.1.0"
+__version__ = "0.3.0"
 
 # Fine-grained RAPL energy counters are a documented side channel (PLATYPUS,
 # CVE-2020-8694); wattch-powerd's socket -- not the RAPL files -- is the
@@ -215,8 +215,6 @@ class WattchClient:
         if self._active_run_id is not None:
             raise WattchProtocolError("a capture is already active on this connection")
         self._require_uint(interval_ms, 64, "interval_ms")
-        if interval_ms == 0:
-            raise WattchProtocolError("interval_ms must be positive")
         requested = list(source_ids or [])
         for source_id in requested:
             self._require_uint(source_id, 32, "source_id")
@@ -227,10 +225,11 @@ class WattchClient:
         unknown = accepted_expected - advertised
         if unknown:
             raise WattchProtocolError(f"unknown source ids requested: {sorted(unknown)}")
+        effective_event_reads = event_reads or (interval_ms == 0)
         write_frame(
             self._sock,
             FrameKind.START_CAPTURE,
-            encode_start_capture(run_id, interval_ms, requested, event_reads),
+            encode_start_capture(run_id, interval_ms, requested, effective_event_reads),
         )
         ack = self._read_expected(FrameKind.START_CAPTURE_ACK, "StartCaptureAck")
         if not isinstance(ack, StartCaptureAck):
@@ -264,7 +263,12 @@ class WattchClient:
         self._stop_ack = None
         self._on_raw_batch = on_raw_batch
         self._on_event_batch = on_event_batch
-        self._sock.settimeout(max(CONTROL_TIMEOUT_S, 3 * interval_ms / 1000.0))
+        if interval_ms == 0 and (on_raw_batch is not None or on_event_batch is not None):
+            # Milestone-only captures are silent between milestones; the reader
+            # thread waits indefinitely until a batch, event ack, or stop arrives.
+            self._sock.settimeout(None)
+        else:
+            self._sock.settimeout(max(CONTROL_TIMEOUT_S, 3 * interval_ms / 1000.0))
         if on_raw_batch is not None or on_event_batch is not None:
             self._reader_thread = threading.Thread(
                 target=self._capture_reader_loop,
@@ -810,6 +814,8 @@ class WattchClient:
             self._require_uint(sample.source_id, 32, "sample.source_id")
             self._require_uint(sample.sequence_no, 64, "sample.sequence_no")
             self._require_uint(sample.monotonic_ns, 64, "sample.monotonic_ns")
+            if sample.wrap_count is not None:
+                self._require_uint(sample.wrap_count, 64, "sample.wrap_count")
             if isinstance(sample.value, bool):
                 raise WattchProtocolError("boolean raw sample values are invalid")
             if isinstance(sample.value, int) and not (-(2**63) <= sample.value < 2**63):

@@ -1,4 +1,4 @@
-"""A pure-Python fake Wattch daemon speaking protocol v0.2 for tests."""
+"""A pure-Python fake Wattch daemon speaking protocol v0.3 for tests."""
 
 from __future__ import annotations
 
@@ -134,7 +134,7 @@ class FakeDaemon:
                 {
                     "daemon_name": "fake-daemon",
                     "daemon_version": "0.0.0",
-                    "protocol_version": "0.2.0",
+                    "protocol_version": "0.3.0",
                     "node_id": self.node_id,
                     "clock_instance_id": "fake-clock-instance",
                     "sources": self.descriptors,
@@ -165,40 +165,113 @@ class FakeDaemon:
                         {"code": 3, "message": f"unknown source id {unknown[0]}"},
                     )
                     continue
+                interval_ms = request.get("interval_ms", 50)
+                milestone_only = interval_ms == 0
                 self._send(
                     conn,
                     FrameKind.START_CAPTURE_ACK,
-                    {"run_id": request["run_id"], "accepted_source_ids": requested},
+                    {
+                        "run_id": request["run_id"],
+                        "accepted_source_ids": requested,
+                        **({"event_reads": True} if milestone_only else {}),
+                    },
                 )
 
-                interval_s = max(request.get("interval_ms", 50), 1) / 1000.0
                 batches_sent = 0
                 samples_sent = 0
-                while True:
-                    samples = [
-                        {
+
+                def emit_batch() -> tuple[int, int, int]:
+                    nonlocal tick, batch_seq, batches_sent, samples_sent
+                    read_start_ns = time.monotonic_ns() - start_ns
+                    samples = []
+                    for entry in self.value_fn(tick):
+                        if len(entry) == 2:
+                            source_id, value = entry
+                            extra: dict = {}
+                        else:
+                            source_id, value, extra = entry
+                        if source_id not in requested:
+                            continue
+                        sample_obj = {
                             "source_id": source_id,
                             "sequence_no": tick,
                             "monotonic_ns": time.monotonic_ns() - start_ns,
                             "value": value,
+                            **extra,
                         }
-                        for source_id, value in self.value_fn(tick)
-                        if source_id in requested
-                    ]
+                        samples.append(sample_obj)
                     tick += 1
+                    cur_seq = batch_seq
                     self._send(
                         conn,
                         FrameKind.RAW_SAMPLE_BATCH,
                         {
                             "run_id": request["run_id"],
                             "node_id": self.node_id,
-                            "batch_sequence_no": batch_seq,
+                            "batch_sequence_no": cur_seq,
                             "samples": samples,
                         },
                     )
+                    read_end_ns = time.monotonic_ns() - start_ns
                     batch_seq += 1
                     batches_sent += 1
                     samples_sent += len(samples)
+                    return cur_seq, read_start_ns, read_end_ns
+
+                if milestone_only:
+                    emit_batch()
+                    while True:
+                        kind, control_payload = read_frame(conn)
+                        if kind == FrameKind.STOP_CAPTURE:
+                            emit_batch()
+                            self._send(
+                                conn,
+                                FrameKind.STOP_CAPTURE_ACK,
+                                {
+                                    "run_id": request["run_id"],
+                                    "batches_sent": batches_sent,
+                                    "samples_sent": samples_sent,
+                                },
+                            )
+                            break
+                        if kind == FrameKind.RECORD_EVENT:
+                            marker = json.loads(control_payload)
+                            receipt_ns = time.monotonic_ns() - start_ns
+                            bseq, rstart, rend = emit_batch()
+                            event = {
+                                "event_id": marker["event_id"],
+                                "run_id": marker["run_id"],
+                                "node_id": self.node_id,
+                                "monotonic_ns": receipt_ns,
+                                "kind": marker["kind"],
+                                "labels": marker.get("labels") or {},
+                                "read": {
+                                    "batch_sequence_no": bseq,
+                                    "read_start_ns": rstart,
+                                    "read_end_ns": rend,
+                                },
+                            }
+                            self._send(
+                                conn,
+                                FrameKind.EVENT_BATCH,
+                                {
+                                    "run_id": request["run_id"],
+                                    "node_id": self.node_id,
+                                    "batch_sequence_no": event_batch_seq,
+                                    "events": [event],
+                                },
+                            )
+                            event_batch_seq += 1
+                            self._send(
+                                conn,
+                                FrameKind.RECORD_EVENT_ACK,
+                                {"event": event},
+                            )
+                    continue
+
+                interval_s = max(interval_ms, 1) / 1000.0
+                while True:
+                    emit_batch()
 
                     # Poll for StopCapture without tearing frames.
                     readable, _, _ = select.select([conn], [], [], interval_s)

@@ -2,7 +2,7 @@
 
 `wattch-powerd` is the Wattch powermeter daemon. It is the privileged side of
 the acquisition boundary: it reads protected energy and power sources and
-exposes Wattch protocol v0.2 on a local Unix socket. Clients (the `wattch` CLI,
+exposes Wattch protocol v0.3 on a local Unix socket. Clients (the `wattch` CLI,
 `pywattch`, the VSCode Energy Tests extension) stay unprivileged.
 
 The daemon is intentionally dumb: it lists sources, reads raw counter or tool
@@ -33,6 +33,12 @@ linux-rapl   Linux powercap sysfs (/sys/class/powercap/intel-rapl*).
              Cumulative microjoule counters per RAPL zone, package/core/
              uncore/dram hierarchy preserved through parent_source_uid,
              max_energy_range_uj recorded as max_value for wrap handling.
+             A single daemon-wide background wrap guard wakes at
+             T_guard = clamp(max_energy_range_uj / (3 * P_max), 5 s, 3600 s)
+             (advertised via label `wattch.wrap_guard_interval_ms`) to track
+             hardware counter rollovers silently in memory and report
+             `wrap_count` (and `wrap_discontinuous` on suspend/overrun) beside
+             the untouched raw `energy_uj` counter (ADR 0003).
              Coexisting intel-rapl (MSR) and intel-rapl-mmio trees remain
              separate namespaces in source uids, source paths, labels, and
              parent lookup even when their numeric zone ids overlap.

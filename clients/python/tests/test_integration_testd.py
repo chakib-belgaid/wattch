@@ -91,3 +91,17 @@ def test_event_reads_tie_a_batch_to_the_event(testd):
                 break
         client.stop_capture("run-event-read")
     assert event.read.batch_sequence_no in seen
+
+
+def test_milestone_only_meter_against_rust_daemon(testd):
+    with EnergyMeter(testd, interval_ms=0) as meter:
+        time.sleep(0.05)
+        meter.record("mid")
+        time.sleep(0.05)
+    trace = meter.get_trace()
+    assert len(trace) == 2
+    assert [s.tag for s in trace] == ["start", "mid"]
+    assert trace[0].energy["cpu/package/0/energy"] > 0
+    assert trace[1].energy["cpu/package/0/energy"] > 0
+    assert meter._stop_ack is not None
+    assert meter._stop_ack.batches_sent == 3

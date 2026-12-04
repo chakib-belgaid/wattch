@@ -797,6 +797,8 @@ mod tests {
                     sequence_no: sequence as u64,
                     monotonic_ns: *timestamp,
                     value: RawValue::F64(1.0),
+                    wrap_count: None,
+                    wrap_discontinuous: false,
                 })
                 .collect(),
         }

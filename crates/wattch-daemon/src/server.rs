@@ -14,7 +14,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 use tracing::{debug, info, warn};
-use wattch_core::{validate_source_set, RawSample, RawSampleBatch, SourceDescriptor};
+use wattch_core::{validate_source_set, RawSample, RawSampleBatch, SourceDescriptor, Temporality};
 use wattch_protocol::frame::WireError;
 use wattch_protocol::messages::{
     error_codes, read_message, validate_record_event, validate_run_id, write_message, ErrorMessage,
@@ -590,11 +590,15 @@ fn handle_connection(
                     send_error(&mut stream, error_codes::INVALID_REQUEST, reason);
                     continue;
                 }
-                if start.interval_ms < limits.min_interval_ms {
+                let milestone_only = start.interval_ms == 0;
+                if !milestone_only && start.interval_ms < limits.min_interval_ms {
                     send_error(
                         &mut stream,
                         error_codes::INVALID_REQUEST,
-                        format!("interval_ms must be at least {}", limits.min_interval_ms),
+                        format!(
+                            "interval_ms must be 0 (milestone-only) or at least {}",
+                            limits.min_interval_ms
+                        ),
                     );
                     continue;
                 }
@@ -632,6 +636,20 @@ fn handle_connection(
                     unique
                 };
                 let selected: Vec<u32> = unique.iter().copied().collect();
+                if milestone_only
+                    && descriptors.iter().any(|descriptor| {
+                        unique.contains(&descriptor.local_source_id)
+                            && descriptor.temporality == Temporality::IntervalAverage
+                    })
+                {
+                    send_error(
+                        &mut stream,
+                        error_codes::INVALID_REQUEST,
+                        "milestone-only mode (interval_ms=0) does not support INTERVAL_AVERAGE sources",
+                    );
+                    continue;
+                }
+                let effective_event_reads = start.event_reads || milestone_only;
                 let Some(_capture_permit) = capture_pool.try_acquire(peer_uid) else {
                     send_error(
                         &mut stream,
@@ -647,7 +665,7 @@ fn handle_connection(
                     &Message::StartCaptureAck(StartCaptureAck {
                         run_id: start.run_id.clone(),
                         accepted_source_ids: selected.clone(),
-                        event_reads: start.event_reads,
+                        event_reads: effective_event_reads,
                     }),
                 )?;
 
@@ -663,7 +681,7 @@ fn handle_connection(
                     &mut batch_sequence_no,
                     &mut event_batch_sequence_no,
                     limits.max_capture_duration,
-                    start.event_reads,
+                    effective_event_reads,
                     Duration::from_millis(limits.min_interval_ms),
                 )?;
 
@@ -910,7 +928,9 @@ fn run_capture(
                 Err(_) => break Some(CaptureEnd::Disconnected),
             }
         };
-        let _ = command_sender.send(ProducerCommand::Stop);
+        let _ = command_sender.send(ProducerCommand::Stop {
+            final_read: end.is_none() && interval.is_zero(),
+        });
         drop(command_sender);
         if capture_write_error.is_some() {
             shutdown_capture_writer(writer.as_ref());
@@ -939,7 +959,7 @@ fn run_capture(
 /// Control messages delivered from the capture reader to the producer thread.
 enum ProducerCommand {
     EventRead(EventReadRequest),
-    Stop,
+    Stop { final_read: bool },
 }
 
 /// The reader's request that the producer read the sources for an event.
@@ -983,18 +1003,46 @@ struct RawBatchProducer<'a> {
 }
 
 impl RawBatchProducer<'_> {
-    /// Read every `interval` until the reader sends `ProducerCommand::Stop` or
-    /// drops its sender. Blocks directly on `commands.recv_timeout(remaining)`
-    /// with zero intermediate polling wake-ups between scheduled reads, while
-    /// waking immediately on `Stop` or an `EventRead` request.
+    /// Run either milestone-only mode (`interval.is_zero()`) or periodic mode
+    /// (`interval > 0`) until the reader sends `ProducerCommand::Stop` or
+    /// drops its sender.
+    ///
+    /// - **Milestone-only (`interval == 0`):** emits an opening batch on start,
+    ///   blocks silently on `commands.recv()` with zero timers or periodic
+    ///   wake-ups, serves each `EventRead` request (spaced by
+    ///   `min_event_read_interval`), and emits a closing batch on clean
+    ///   `StopCapture`.
+    /// - **Periodic (`interval > 0`):** emits every `interval`, blocking
+    ///   directly on `commands.recv_timeout(remaining)` with zero intermediate
+    ///   wake-ups.
     fn run(
         mut self,
         interval: Duration,
         commands: mpsc::Receiver<ProducerCommand>,
     ) -> Result<(), WireError> {
+        if interval.is_zero() {
+            self.read_and_write_batch()?;
+            while let Ok(command) = commands.recv() {
+                match command {
+                    ProducerCommand::EventRead(request) => {
+                        self.serve_event_read(request)?;
+                    }
+                    ProducerCommand::Stop { final_read } => {
+                        if final_read {
+                            self.read_and_write_batch()?;
+                        }
+                        return Ok(());
+                    }
+                }
+            }
+            return Ok(());
+        }
+
         loop {
             match commands.try_recv() {
-                Ok(ProducerCommand::Stop) | Err(TryRecvError::Disconnected) => return Ok(()),
+                Ok(ProducerCommand::Stop { .. }) | Err(TryRecvError::Disconnected) => {
+                    return Ok(());
+                }
                 Ok(ProducerCommand::EventRead(request)) => {
                     self.serve_event_read(request)?;
                     continue;
@@ -1017,7 +1065,7 @@ impl RawBatchProducer<'_> {
                             }
                         }
                     }
-                    Ok(ProducerCommand::Stop) | Err(RecvTimeoutError::Disconnected) => {
+                    Ok(ProducerCommand::Stop { .. }) | Err(RecvTimeoutError::Disconnected) => {
                         return Ok(());
                     }
                     Err(RecvTimeoutError::Timeout) => break,
@@ -1051,6 +1099,8 @@ impl RawBatchProducer<'_> {
                     sequence_no,
                     monotonic_ns: self.daemon_clock.timestamp_ns(reading.acquired_at),
                     value: reading.value,
+                    wrap_count: reading.wrap_count,
+                    wrap_discontinuous: reading.wrap_discontinuous,
                 }
             })
             .collect();
@@ -1172,7 +1222,7 @@ mod version_tests {
     use super::compatible_version;
     use wattch_protocol::PROTOCOL_VERSION;
 
-    // PROTOCOL_VERSION is "0.2.1" today; these tests pin the semantics
+    // PROTOCOL_VERSION is "0.3.0" today; these tests pin the semantics
     // (same major+minor accepted regardless of patch, anything else
     // rejected) rather than the literal string, so they keep meaning if it
     // changes.
@@ -1184,23 +1234,23 @@ mod version_tests {
 
     #[test]
     fn same_major_minor_different_patch_is_compatible() {
-        assert!(compatible_version("0.2.0"));
-        assert!(compatible_version("0.2.99"));
+        assert!(compatible_version("0.3.0"));
+        assert!(compatible_version("0.3.99"));
     }
 
     #[test]
     fn older_minor_is_incompatible() {
-        assert!(!compatible_version("0.1.9"));
+        assert!(!compatible_version("0.2.9"));
     }
 
     #[test]
     fn newer_minor_is_incompatible() {
-        assert!(!compatible_version("0.3.0"));
+        assert!(!compatible_version("0.4.0"));
     }
 
     #[test]
     fn different_major_is_incompatible() {
-        assert!(!compatible_version("1.2.0"));
+        assert!(!compatible_version("1.3.0"));
     }
 
     #[test]

@@ -4,7 +4,7 @@ use thiserror::Error;
 pub const MAGIC: [u8; 4] = *b"WCH0";
 pub const FRAME_HEADER_LEN: usize = 16;
 pub const WIRE_VERSION_MAJOR: u16 = 0;
-pub const WIRE_VERSION_MINOR: u16 = 2;
+pub const WIRE_VERSION_MINOR: u16 = 3;
 pub const MIN_READABLE_WIRE_VERSION_MINOR: u16 = 1;
 
 /// Reserved flag bit: payload is protobuf instead of JSON. Not used in v0.1
@@ -213,8 +213,8 @@ mod tests {
     fn round_trips_header() {
         let frame = encode_frame(FrameKind::RawSampleBatch, 0, b"abc").unwrap();
         let header = decode_header(&frame).unwrap();
-        assert_eq!(header.wire_version_major, 0);
-        assert_eq!(header.wire_version_minor, 2);
+        assert_eq!(header.wire_version_major, WIRE_VERSION_MAJOR);
+        assert_eq!(header.wire_version_minor, WIRE_VERSION_MINOR);
         assert_eq!(header.kind, FrameKind::RawSampleBatch);
         assert_eq!(header.payload_len, 3);
         assert_eq!(&frame[FRAME_HEADER_LEN..], b"abc");
@@ -241,19 +241,21 @@ mod tests {
     }
 
     #[test]
-    fn reads_v0_1_frame_headers() {
-        let mut frame = encode_frame(FrameKind::RawSampleBatch, 0, b"legacy").unwrap();
-        frame[6..8].copy_from_slice(&1u16.to_le_bytes());
+    fn reads_v0_1_and_v0_2_frame_headers() {
+        for minor in [1u16, 2u16] {
+            let mut frame = encode_frame(FrameKind::RawSampleBatch, 0, b"legacy").unwrap();
+            frame[6..8].copy_from_slice(&minor.to_le_bytes());
 
-        let header = decode_header(&frame).unwrap();
-        assert_eq!(header.wire_version_major, 0);
-        assert_eq!(header.wire_version_minor, 1);
-        assert_eq!(header.kind, FrameKind::RawSampleBatch);
+            let header = decode_header(&frame).unwrap();
+            assert_eq!(header.wire_version_major, 0);
+            assert_eq!(header.wire_version_minor, minor);
+            assert_eq!(header.kind, FrameKind::RawSampleBatch);
+        }
     }
 
     #[test]
     fn rejects_wire_versions_outside_supported_range() {
-        for (major, minor) in [(0u16, 0u16), (0, 3), (1, 2)] {
+        for (major, minor) in [(0u16, 0u16), (0, 4), (1, 3)] {
             let mut frame = encode_frame(FrameKind::HelloRequest, 0, b"").unwrap();
             frame[4..6].copy_from_slice(&major.to_le_bytes());
             frame[6..8].copy_from_slice(&minor.to_le_bytes());

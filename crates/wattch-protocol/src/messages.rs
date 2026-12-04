@@ -406,6 +406,8 @@ mod tests {
                     sequence_no: 9,
                     monotonic_ns: 90_000_000,
                     value: RawValue::F64(1000.42),
+                    wrap_count: Some(2),
+                    wrap_discontinuous: false,
                 }],
             }),
             Message::Error(ErrorMessage {
@@ -535,6 +537,8 @@ mod tests {
                 sequence_no: 0,
                 monotonic_ns: 99,
                 value: RawValue::F64(12.5),
+                wrap_count: None,
+                wrap_discontinuous: false,
             }],
         });
         let payload = message.payload_json().unwrap();
@@ -551,11 +555,30 @@ mod tests {
             sequence_no: 9,
             monotonic_ns: 90_000_000,
             value: RawValue::F64(1000.42),
+            wrap_count: None,
+            wrap_discontinuous: false,
         };
         assert_eq!(
             serde_json::to_string(&sample).unwrap(),
             r#"{"source_id":1,"sequence_no":9,"monotonic_ns":90000000,"value":{"type":"f64","value":1000.42}}"#
         );
+    }
+
+    #[test]
+    fn raw_sample_serializes_optional_wrap_fields_when_present() {
+        let sample = RawSample {
+            source_id: 1,
+            sequence_no: 10,
+            monotonic_ns: 91_000_000,
+            value: RawValue::I64(500),
+            wrap_count: Some(3),
+            wrap_discontinuous: true,
+        };
+        let encoded = serde_json::to_string(&sample).unwrap();
+        assert!(encoded.contains(r#""wrap_count":3"#));
+        assert!(encoded.contains(r#""wrap_discontinuous":true"#));
+        let decoded: RawSample = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded, sample);
     }
 
     #[test]

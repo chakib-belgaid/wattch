@@ -481,7 +481,7 @@ fn capture_child(
 
         if stop_deadline.is_none() {
             if let Some(exit_ns) = exit_event_ns {
-                let tail_ready = tail_tracker.ready(exit_ns);
+                let tail_ready = tail_tracker.is_milestone_only() || tail_tracker.ready(exit_ns);
                 let post_exit_ready =
                     post_exit_deadline.is_some_and(|deadline| Instant::now() >= deadline);
                 if tail_ready && post_exit_ready {
@@ -543,6 +543,15 @@ fn capture_child(
                 if let Some(acknowledgement) = persist_frame(writer, frame)? {
                     if let Some(error) = tail_error {
                         return Err(error);
+                    }
+                    if tail_tracker.is_milestone_only() {
+                        if let Some(exit_ns) = exit_event_ns {
+                            if !tail_tracker.ready(exit_ns) {
+                                bail!(
+                                    "required sources did not emit a closing post-exit sample boundary"
+                                );
+                            }
+                        }
                     }
                     let status = status
                         .ok_or_else(|| anyhow!("capture stopped before the command returned"))?;
@@ -726,10 +735,12 @@ struct SampleBoundaryTracker {
     requirements: BTreeMap<u32, TailRequirement>,
     recent_sample_ns: BTreeMap<u32, Vec<u64>>,
     timeout: Duration,
+    milestone_only: bool,
 }
 
 impl SampleBoundaryTracker {
     fn new(sources: &[SourceDescriptor], interval_ms: u64) -> Self {
+        let milestone_only = interval_ms == 0;
         let fallback_margin_ns = interval_ms.saturating_mul(1_000_000).max(1);
         let requirements: BTreeMap<u32, TailRequirement> = sources
             .iter()
@@ -770,7 +781,12 @@ impl SampleBoundaryTracker {
             requirements,
             recent_sample_ns: BTreeMap::new(),
             timeout: Duration::from_nanos(timeout_ns),
+            milestone_only,
         }
+    }
+
+    fn is_milestone_only(&self) -> bool {
+        self.milestone_only
     }
 
     fn observe(&mut self, batch: &RawSampleBatch) {
@@ -1055,6 +1071,8 @@ mod boundary_tests {
                     sequence_no: 0,
                     monotonic_ns: *timestamp,
                     value: RawValue::I64(1),
+                    wrap_count: None,
+                    wrap_discontinuous: false,
                 })
                 .collect(),
         }

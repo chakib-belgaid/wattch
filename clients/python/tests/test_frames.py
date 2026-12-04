@@ -17,9 +17,9 @@ from pywattch.errors import WattchConnectionError, WattchProtocolError
 
 
 def test_frame_layout_is_byte_compatible_with_rust():
-    # Golden bytes: WCH0, wire 0.2 LE, kind=1 LE, flags=0, len=3 LE, payload.
+    # Golden bytes: WCH0, wire 0.3 LE, kind=1 LE, flags=0, len=3 LE, payload.
     frame = encode_frame(FrameKind.HELLO_REQUEST, b"abc")
-    assert frame == bytes.fromhex("57434830" "0000" "0200" "0100" "0000" "03000000") + b"abc"
+    assert frame == bytes.fromhex("57434830" "0000" "0300" "0100" "0000" "03000000") + b"abc"
     assert len(frame) == HEADER_LEN + 3
 
 
