@@ -714,8 +714,18 @@ def test_model_digest_covers_ood_parameters_and_algorithm(monkeypatch):
 
     pts = _calibration_bank()
     base = LocalKnnBackgroundModel(k=5).fit(pts)
-    wider = LocalKnnBackgroundModel(k=5, min_ood_threshold=3.0).fit(pts)
-    assert wider.model_digest != base.model_digest
+    for kwargs in (
+        {"k": 7},
+        {"cpu_weight": 3.0},
+        {"bandwidth": 0.75},
+        {"local_ridge": 0.30},
+        {"cpu_log_scale": 0.02},
+        {"ood_quantile": 0.95},
+        {"ood_quantile_mult": 3.0},
+        {"min_ood_threshold": 3.0},
+    ):
+        alt = LocalKnnBackgroundModel(**({"k": 5} | kwargs)).fit(pts)
+        assert alt.model_digest != base.model_digest, f"digest unchanged for {kwargs}"
 
     assert base.to_dict()["algorithm"] == model_mod.MODEL_ALGORITHM
     monkeypatch.setattr(model_mod, "MODEL_ALGORITHM", "some-other-predictor")
@@ -957,143 +967,7 @@ def test_light_regime_isolated_from_multicore_turbo_cliff():
     assert abs(rec.drift_adjusted.impact_w - 0.10) < 0.40
 
 
-def test_two_branch_turbo_split_and_anchor_resolution(tmp_path):
-    # Smooth single-regime calibration bank must NOT split into two regimes.
-    smooth = LocalKnnBackgroundModel(k=5).fit(_calibration_bank())
-    assert not smooth.has_regimes
-
-    # Bimodal Rocket Lake calibration bank (low-clock 800 MHz vs 4.7 GHz Turbo Boost).
-    pts = [
-        CalibrationPoint(59.2, 3.46, 0.0006, label="idle-1"),
-        CalibrationPoint(61.2, 3.42, 0.0006, label="idle-2"),
-        CalibrationPoint(69.1, 3.44, 0.0007, label="wake-10"),
-        CalibrationPoint(109.1, 3.54, 0.0008, label="wake-50"),
-        CalibrationPoint(256.1, 4.18, 0.0019, label="wake-200"),
-        CalibrationPoint(601.6, 9.33, 0.0037, label="wake-600"),
-        CalibrationPoint(1423.0, 9.80, 0.0018, label="wake-1500"),
-        CalibrationPoint(2769.1, 9.78, 0.0038, label="wake-3000"),
-        CalibrationPoint(100.6, 4.00, 0.0040, label="cpu1-d05-w50"),
-        CalibrationPoint(157.2, 4.91, 0.0104, label="cpu1-d15-w100"),
-        CalibrationPoint(157.4, 5.97, 0.0196, label="cpu1-d30-w100"),
-        CalibrationPoint(198.1, 7.32, 0.0318, label="cpu1-d50-w100"),
-        CalibrationPoint(991.2, 12.01, 0.0308, label="cpu1-d50-w1000"),
-        CalibrationPoint(56.4, 42.42, 0.0578, label="cpu1-d100"),
-        CalibrationPoint(431.3, 7.60, 0.0335, label="cpu2-d25-w200"),
-        CalibrationPoint(452.4, 37.29, 0.0624, label="cpu2-d50-w200"),
-        CalibrationPoint(56.9, 66.28, 0.1221, label="cpu2-d100"),
-        CalibrationPoint(823.3, 9.27, 0.0657, label="cpu4-d25-w200"),
-        CalibrationPoint(850.5, 54.31, 0.1246, label="cpu4-d50-w200"),
-        CalibrationPoint(68.4, 97.53, 0.2510, label="cpu4-d100"),
-        CalibrationPoint(876.8, 17.17, 0.2500, label="cpu8-d50-w100"),
-        CalibrationPoint(61.2, 3.42, 0.0006, label="idle-3"),
-    ]
-    model = LocalKnnBackgroundModel().fit(pts)
-    assert model.has_regimes
-    assert model.single_loo_mae_w is not None and model.single_loo_mae_w > 8.0
-    assert model.loo_mae_w is not None and model.loo_mae_w < 3.0
-
-    # Serialization round-trip and fit() idempotency preserve regimes and digest.
-    saved = tmp_path / "turbo_model.json"
-    model.save(saved)
-    reloaded = LocalKnnBackgroundModel.load(saved)
-    assert reloaded.has_regimes
-    assert reloaded.model_digest == model.model_digest
-    assert reloaded.loo_mae_w == model.loo_mae_w
-
-    est = ImpactEstimator(model=reloaded)
-
-    # 1. Steady low-clock multi-core (cpu8-d50-w100 = 12.3 W) + 1-core Turbo target
-    #    pulling shared package clock up to 107.4 W (+95.1 W true impact).
-    #    Anchors pin the low-clock branch without ever using target-perturbed frequency.
-    rec_lo = est.estimate(
-        RunObservation(
-            run_id="steady-low-clock",
-            target_duration_s=5.0,
-            target_pkg_w=107.41,
-            during_rest=RestFeatures(wake_s=880.0, cpu_frac=0.254),
-            pre=BackgroundSlice(pkg_w=12.32, duration_s=3.0, rest=RestFeatures(wake_s=880.0, cpu_frac=0.269)),
-            post=BackgroundSlice(pkg_w=12.32, duration_s=3.0, rest=RestFeatures(wake_s=880.0, cpu_frac=0.269)),
-        )
-    )
-    assert rec_lo.validity == ValidityStatus.VALID
-    assert abs(rec_lo.drift_adjusted.impact_w - 95.09) < 1.5
-
-    # 2. Identical cpu_frac (~0.064) on Turbo branch (cpu2-d50 = 40.5 W) vs low-clock (cpu4-d25 = 11.7 W).
-    rec_hi = est.estimate(
-        RunObservation(
-            run_id="steady-turbo-pulsed",
-            target_duration_s=5.0,
-            target_pkg_w=55.48,
-            during_rest=RestFeatures(wake_s=450.0, cpu_frac=0.0658),
-            pre=BackgroundSlice(pkg_w=40.53, duration_s=3.0, rest=RestFeatures(wake_s=450.0, cpu_frac=0.0649)),
-            post=BackgroundSlice(pkg_w=40.53, duration_s=3.0, rest=RestFeatures(wake_s=450.0, cpu_frac=0.0649)),
-        )
-    )
-    assert rec_hi.validity == ValidityStatus.VALID
-    assert abs(rec_hi.drift_adjusted.impact_w - 14.95) < 1.5
-
-    # 2b. Steady 100%-busy Turbo (cpu2-d100) where a co-located target triggers +280/s
-    #     kernel rcu_preempt wakeups in the root cgroup while rest_cpu_frac is unchanged:
-    #     must stay anchored on `hi` without falsely degrading or shifting by -8 W.
-    rec_rcu = est.estimate(
-        RunObservation(
-            run_id="steady-turbo-rcu-wakeups",
-            target_duration_s=6.0,
-            target_pkg_w=79.57,
-            during_rest=RestFeatures(wake_s=337.5, cpu_frac=0.1256),
-            pre=BackgroundSlice(pkg_w=66.47, duration_s=3.0, rest=RestFeatures(wake_s=56.0, cpu_frac=0.1251)),
-            post=BackgroundSlice(pkg_w=66.47, duration_s=3.0, rest=RestFeatures(wake_s=56.0, cpu_frac=0.1251)),
-        )
-    )
-    assert rec_rcu.validity == ValidityStatus.VALID
-    assert "turbo_regime_ambiguous" not in rec_rcu.reasons
-    assert abs(rec_rcu.drift_adjusted.impact_w - 13.10) < 0.6
-
-    # 3. Cross-regime step-up-stay drift: cpu4-d25 (lo, 9.3 W) -> cpu4-d100 (hi, 97.5 W).
-    rec_step = est.estimate(
-        RunObservation(
-            run_id="cross-regime-step",
-            target_duration_s=5.0,
-            target_pkg_w=112.6,
-            during_rest=RestFeatures(wake_s=68.0, cpu_frac=0.251),
-            pre=BackgroundSlice(pkg_w=9.3, duration_s=3.0, rest=RestFeatures(wake_s=823.0, cpu_frac=0.0657)),
-            post=BackgroundSlice(pkg_w=97.5, duration_s=3.0, rest=RestFeatures(wake_s=68.0, cpu_frac=0.251)),
-        )
-    )
-    assert rec_step.drift_adjusted.impact_w is not None
-    assert abs(rec_step.drift_adjusted.impact_w - 15.1) < 3.0
-
-    # 4. Transient jump into bimodal overlap (pre=post=idle, during=wake 600 & cpu_frac 0.07):
-    #    neither anchor observed the transient workload, so estimator must degrade honestly.
-    rec_amb = est.estimate(
-        RunObservation(
-            run_id="transient-bimodal-ambiguous",
-            target_duration_s=5.0,
-            target_pkg_w=45.0,
-            during_rest=RestFeatures(wake_s=600.0, cpu_frac=0.070),
-            pre=BackgroundSlice(pkg_w=3.45, duration_s=3.0, rest=RestFeatures(wake_s=60.0, cpu_frac=0.0006)),
-            post=BackgroundSlice(pkg_w=3.45, duration_s=3.0, rest=RestFeatures(wake_s=60.0, cpu_frac=0.0006)),
-        )
-    )
-    assert rec_amb.validity == ValidityStatus.DEGRADED
-    assert "turbo_regime_ambiguous" in rec_amb.reasons
-    assert rec_amb.drift_adjusted.uncertainty_w is not None and rec_amb.drift_adjusted.uncertainty_w >= 10.0
-
-    # 5. Uncalibrated 2x heavy CPU load must still be flagged out_of_calibrated_range.
-    rec_ood = est.estimate(
-        RunObservation(
-            run_id="uncalibrated-heavy",
-            target_duration_s=5.0,
-            target_pkg_w=180.0,
-            during_rest=RestFeatures(wake_s=60.0, cpu_frac=0.50),
-            pre=BackgroundSlice(pkg_w=3.45, duration_s=3.0, rest=RestFeatures(wake_s=60.0, cpu_frac=0.0006)),
-            post=BackgroundSlice(pkg_w=3.45, duration_s=3.0, rest=RestFeatures(wake_s=60.0, cpu_frac=0.0006)),
-        )
-    )
-    assert "out_of_calibrated_range" in rec_ood.reasons
-
-
-def test_extract_slice_metrics_prefers_root_cgroup_cpu_usage_ns():
+def test_extract_slice_metrics_uses_schedstat_and_falls_back_to_sys_cpu_usage_ns():
     from pywattch._messages import RawSample, RawSampleBatch
     from pywattch.impact.runner import SourceMap, extract_slice_metrics
 
@@ -1101,10 +975,11 @@ def test_extract_slice_metrics_prefers_root_cgroup_cpu_usage_ns():
     sched = _cumulative_desc(2, "scheduler/schedstat/cpu_time_ns", "NANOSECOND")
     sys_cg = _cumulative_desc(3, "system/cpu/usage_ns", "NANOSECOND")
     tgt_cg = _cumulative_desc(4, "cgroup/cpu/usage_ns", "NANOSECOND")
-    smap = SourceMap.from_sources([pkg, sched, sys_cg, tgt_cg], n_cpus=16)
+    sys_sw = _cumulative_desc(5, "system/scheduler/voluntary_switches")
 
-    # Simulate stale schedstat (2.0 cores) alongside live-flushed root cgroup cpu.stat (5.0 cores)
-    # and target cgroup (1.0 core) over a 1.0 s window -> true rest = 4.0 / 16 = 0.25.
+    # 1. When both schedstat and root cgroup cpu.stat are present, deterministically
+    #    use exact clock-measured schedstat regardless of switch rate / burst duration.
+    smap_both = SourceMap.from_sources([pkg, sched, sys_cg, tgt_cg, sys_sw], n_cpus=16)
     b0 = RawSampleBatch(
         "r",
         "n",
@@ -1114,6 +989,7 @@ def test_extract_slice_metrics_prefers_root_cgroup_cpu_usage_ns():
             RawSample(2, 0, 0, 10_000_000_000),
             RawSample(3, 0, 0, 10_000_000_000),
             RawSample(4, 0, 0, 1_000_000_000),
+            RawSample(5, 0, 0, 100),
         ),
     )
     b1 = RawSampleBatch(
@@ -1122,44 +998,39 @@ def test_extract_slice_metrics_prefers_root_cgroup_cpu_usage_ns():
         1,
         (
             RawSample(1, 1, 1_000_000_000, 101_000_000),
-            RawSample(2, 1, 1_000_000_000, 12_000_000_000),
-            RawSample(3, 1, 1_000_000_000, 15_000_000_000),
-            RawSample(4, 1, 1_000_000_000, 2_000_000_000),
+            RawSample(2, 1, 1_000_000_000, 12_500_000_000),  # 2.5 cores via schedstat
+            RawSample(3, 1, 1_000_000_000, 15_000_000_000),  # 5.0 cores via root cpu.stat
+            RawSample(4, 1, 1_000_000_000, 2_000_000_000),   # 1.0 core target
+            RawSample(5, 1, 1_000_000_000, 200),             # low switches/s (long burst)
         ),
     )
-    sl = extract_slice_metrics(b0, b1, smap, subtract_target=True)
-    assert sl.sys_cpu_frac is not None and abs(sl.sys_cpu_frac - 5.0 / 16.0) < 1e-6
-    assert sl.rest_cpu_frac is not None and abs(sl.rest_cpu_frac - 4.0 / 16.0) < 1e-6
+    sl_both = extract_slice_metrics(b0, b1, smap_both, subtract_target=True)
+    assert sl_both.sys_cpu_frac is not None and abs(sl_both.sys_cpu_frac - 2.5 / 16.0) < 1e-6
+    assert sl_both.rest_cpu_frac is not None and abs(sl_both.rest_cpu_frac - 1.5 / 16.0) < 1e-6
 
-    # On high-frequency periodic sub-4 ms bursts (mean burst < 5 ms per switch, e.g. 1000 Hz
-    # sqlite1k where 250 Hz tick-sampled root cpu.stat can phase-lock/alias), must prefer
-    # exact clock-measured /proc/schedstat instead of aliased root cpu.stat.
-    sys_sw = _cumulative_desc(5, "system/scheduler/voluntary_switches")
-    smap_sw = SourceMap.from_sources([pkg, sched, sys_cg, tgt_cg, sys_sw], n_cpus=16)
-    b0_sq = RawSampleBatch(
+    # 2. When schedstat is unavailable (e.g. CONFIG_SCHEDSTATS=n or zeroed rq_cpu_time),
+    #    fall back cleanly to root cgroup `system/cpu/usage_ns`.
+    smap_fallback = SourceMap.from_sources([pkg, sys_cg, tgt_cg], n_cpus=16)
+    b0_fb = RawSampleBatch(
         "r",
         "n",
         0,
         (
             RawSample(1, 0, 0, 1_000_000),
-            RawSample(2, 0, 0, 10_000_000_000),
             RawSample(3, 0, 0, 10_000_000_000),
             RawSample(4, 0, 0, 1_000_000_000),
-            RawSample(5, 0, 0, 500),
         ),
     )
-    b1_sq = RawSampleBatch(
+    b1_fb = RawSampleBatch(
         "r",
         "n",
         1,
         (
-            RawSample(1, 1, 1_000_000_000, 10_000_000),
-            # Exact schedstat = 0.104 cores (0.0065 frac); tick-aliased root cpu.stat = 0.67 cores (0.0419)
-            RawSample(2, 1, 1_000_000_000, 10_104_000_000),
-            RawSample(3, 1, 1_000_000_000, 10_670_000_000),
-            RawSample(4, 1, 1_000_000_000, 1_000_000_000),
-            RawSample(5, 1, 1_000_000_000, 1550),  # 1050 switches/s -> burst = 0.64 ms < 5 ms
+            RawSample(1, 1, 1_000_000_000, 101_000_000),
+            RawSample(3, 1, 1_000_000_000, 15_000_000_000),
+            RawSample(4, 1, 1_000_000_000, 2_000_000_000),
         ),
     )
-    sl_sq = extract_slice_metrics(b0_sq, b1_sq, smap_sw, subtract_target=False)
-    assert sl_sq.sys_cpu_frac is not None and abs(sl_sq.sys_cpu_frac - 0.104 / 16.0) < 1e-6
+    sl_fb = extract_slice_metrics(b0_fb, b1_fb, smap_fallback, subtract_target=True)
+    assert sl_fb.sys_cpu_frac is not None and abs(sl_fb.sys_cpu_frac - 5.0 / 16.0) < 1e-6
+    assert sl_fb.rest_cpu_frac is not None and abs(sl_fb.rest_cpu_frac - 4.0 / 16.0) < 1e-6

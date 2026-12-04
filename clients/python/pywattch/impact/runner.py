@@ -321,37 +321,19 @@ def extract_slice_metrics(
 
     rest_wake_s = max(0.0, sys_wake_s - tgt_wake_s) if subtract_target else sys_wake_s
 
-    # Hybrid CPU time accounting:
-    # - `/proc/schedstat` (`rq_cpu_time`) is exact nanosecond `sched_clock` accounting
-    #   (immune to 250 Hz tick-phase-locking on periodic < 4 ms workloads like sqlite1k),
-    #   but only flushes on context switch (lags by seconds on 100%-busy non-yielding cores).
-    # - Root cgroup `system/cpu/usage_ns` (`/sys/fs/cgroup/cpu.stat`, `kcpustat`) flushes live
-    #   on every tick (zero lag on 100%-busy cores), but can alias on sub-4 ms periodic bursts.
-    # Crossing over at mean burst >= 5 ms per switch selects the exact counter in each regime.
-    sys_cg_cpu_frac: float | None = None
-    if smap.sys_cpu_usage_ns is not None:
-        rc0 = m0.get(smap.sys_cpu_usage_ns.local_source_id)
-        rc1 = m1.get(smap.sys_cpu_usage_ns.local_source_id)
-        if rc0 is not None and rc1 is not None:
-            rc_ns, _ = counter_delta(rc0, rc1, smap.sys_cpu_usage_ns)
-            sys_cg_cpu_frac = max(0.0, rc_ns / (dt_s * 1e9 * smap.n_cpus))
-
-    sched_cpu_frac: float | None = None
-    if smap.schedstat_cpu_ns is not None:
-        sc0 = m0.get(smap.schedstat_cpu_ns.local_source_id)
-        sc1 = m1.get(smap.schedstat_cpu_ns.local_source_id)
-        if sc0 is not None and sc1 is not None:
-            sys_ns, _ = counter_delta(sc0, sc1, smap.schedstat_cpu_ns)
-            sched_cpu_frac = max(0.0, sys_ns / (dt_s * 1e9 * smap.n_cpus))
-
+    # Same-kind clock-measured CPU time: prefer `/proc/schedstat` (`rq_cpu_time`,
+    # nanosecond `sched_clock`, immune to 250 Hz tick aliasing), falling back to
+    # root cgroup `system/cpu/usage_ns` only when `schedstat` is unavailable.
     sys_cpu_frac: float | None = None
-    if sys_cg_cpu_frac is not None and sched_cpu_frac is not None:
-        mean_burst_ms = (sys_cg_cpu_frac * smap.n_cpus * 1000.0) / max(sys_wake_s, 1.0)
-        sys_cpu_frac = sys_cg_cpu_frac if mean_burst_ms >= 5.0 else sched_cpu_frac
-    elif sys_cg_cpu_frac is not None:
-        sys_cpu_frac = sys_cg_cpu_frac
-    else:
-        sys_cpu_frac = sched_cpu_frac
+    for sys_cpu_desc in (smap.schedstat_cpu_ns, smap.sys_cpu_usage_ns):
+        if sys_cpu_desc is None:
+            continue
+        sc0 = m0.get(sys_cpu_desc.local_source_id)
+        sc1 = m1.get(sys_cpu_desc.local_source_id)
+        if sc0 is not None and sc1 is not None:
+            sys_ns, _ = counter_delta(sc0, sc1, sys_cpu_desc)
+            sys_cpu_frac = max(0.0, sys_ns / (dt_s * 1e9 * smap.n_cpus))
+            break
 
     tgt_cpu_frac: float | None = None
     rest_cpu_frac: float | None = None
@@ -1123,15 +1105,14 @@ def _calibration_worker(wake_hz: float, duty_frac: float, duration_s: float) -> 
 
 
 def default_calibration_schedule(n_cpus: int) -> list[tuple[str, int, float, float]]:
-    """Compact ~55 s host calibration sweep covering wakeup cliff and multi-core P-state branches.
+    """Compact ~50 s host calibration sweep covering wakeup cliff and multi-core CPU slope.
 
     Returns tuples of `(label, n_workers, per_worker_wake_hz, per_worker_duty_frac)`.
     """
     w2 = min(2, max(1, n_cpus))
-    w3 = min(3, max(1, n_cpus))
     w4 = min(4, max(1, n_cpus))
     w_hi = min(max(4, n_cpus // 2), 8)
-    schedule: list[tuple[str, int, float, float]] = [
+    return [
         ("idle-1", 0, 0.0, 0.0),
         ("idle-2", 0, 0.0, 0.0),
         # Low-duty wakeup cliff (C-state demotion regime)
@@ -1148,36 +1129,23 @@ def default_calibration_schedule(n_cpus: int) -> list[tuple[str, int, float, flo
         ("cpu1-d50-w100", 1, 100.0, 0.50),
         ("cpu1-d50-w1000", 1, 1000.0, 0.50),
         ("cpu1-d100", 1, 0.0, 1.0),
-        # Multi-core duty ramp across both low-clock and Turbo Boost branches
+        # Multi-core duty ramp (concurrent background / stress regimes)
         (f"cpu{w2}-d25-w200", w2, 200.0, 0.25),
         (f"cpu{w2}-d50-w200", w2, 200.0, 0.50),
         (f"cpu{w2}-d100", w2, 0.0, 1.0),
+        (f"cpu{w4}-d25-w200", w4, 200.0, 0.25),
+        (f"cpu{w4}-d50-w200", w4, 200.0, 0.50),
+        (f"cpu{w4}-d100", w4, 0.0, 1.0),
+        (f"cpu{w_hi}-d50-w100", w_hi, 100.0, 0.50),
+        ("idle-3", 0, 0.0, 0.0),
     ]
-    if w3 > w2 and w4 > w3:
-        schedule.append((f"cpu{w3}-d100", w3, 0.0, 1.0))
-    schedule.extend(
-        [
-            (f"cpu{w4}-d25-w200", w4, 200.0, 0.25),
-            (f"cpu{w4}-d50-w200", w4, 200.0, 0.50),
-            (f"cpu{w4}-d100", w4, 0.0, 1.0),
-        ]
-    )
-    if w_hi >= 6:
-        schedule.append((f"cpu{w_hi}-d25-w100", w_hi, 100.0, 0.25))
-    schedule.extend(
-        [
-            (f"cpu{w_hi}-d50-w100", w_hi, 100.0, 0.50),
-            ("idle-3", 0, 0.0, 0.0),
-        ]
-    )
-    return schedule
 
 
 def calibrate_host(
     socket_path: str | None = None,
     *,
     point_duration_s: float = 2.0,
-    settle_s: float = 0.35,
+    settle_s: float = 0.25,
     package_source_path: str | None = None,
     cgroup_path: str | None = None,
     schedule: Sequence[tuple[str, int, float, float]] | None = None,

@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, DirBuilder, Permissions};
 use std::io::{self, Read};
 use std::net::Shutdown;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -308,22 +308,12 @@ where
                 };
                 if let Some(gid) = target_gid {
                     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-                        let should_align_parent = created_parent
-                            || fs::metadata(parent)
-                                .map(|m| m.uid() == 0 && (m.mode() & 0o777) == 0o750)
-                                .unwrap_or(false);
-                        if should_align_parent {
-                            if let Err(err) =
-                                std::os::unix::fs::chown(parent, None, Some(gid.as_raw()))
-                            {
-                                warn!(
-                                    path = %parent.display(),
-                                    gid = gid.as_raw(),
-                                    error = %err,
-                                    "failed to align socket parent directory group ownership"
-                                );
-                            }
-                        }
+                        align_socket_parent_group_with(
+                            parent,
+                            created_parent,
+                            gid.as_raw(),
+                            |dir, g| std::os::unix::fs::chown(dir, None, Some(g)),
+                        );
                     }
                     if let Err(err) = std::os::unix::fs::chown(&path, None, Some(gid.as_raw())) {
                         warn!(
@@ -490,6 +480,25 @@ fn validate_limits(limits: &ServerLimits) -> Result<(), ServerError> {
         ));
     }
     Ok(())
+}
+
+/// Align the owning group of a socket parent directory ONLY when this process
+/// created that directory; never mutate ownership on a pre-existing directory.
+fn align_socket_parent_group_with<F>(parent: &Path, created_parent: bool, gid: u32, mut chown_fn: F)
+where
+    F: FnMut(&Path, u32) -> io::Result<()>,
+{
+    if !created_parent {
+        return;
+    }
+    if let Err(err) = chown_fn(parent, gid) {
+        warn!(
+            path = %parent.display(),
+            gid,
+            error = %err,
+            "failed to align socket parent directory group ownership"
+        );
+    }
 }
 
 /// Create the socket's parent directory (mode 0750) if it doesn't exist yet.
@@ -1456,5 +1465,42 @@ mod permission_tests {
             Ok(_) => panic!("spawn must not silently create ancestor directory chains"),
             Err(other) => panic!("expected ServerError::Io, got {other}"),
         }
+    }
+
+    #[test]
+    fn preexisting_0750_parent_dir_is_not_chowned() {
+        let base = unique_temp_dir("pe");
+        let socket_dir = base.join("preexisting");
+        std::fs::create_dir_all(&socket_dir).unwrap();
+        std::fs::set_permissions(&socket_dir, Permissions::from_mode(0o750)).unwrap();
+        let socket_path = socket_dir.join("test.sock");
+
+        let created_existing = ensure_socket_parent_dir(&socket_path).unwrap();
+        assert!(
+            !created_existing,
+            "ensure_socket_parent_dir must report false when parent already exists"
+        );
+
+        let mut chown_calls: Vec<(PathBuf, u32)> = Vec::new();
+        align_socket_parent_group_with(&socket_dir, created_existing, 1234, |p, g| {
+            chown_calls.push((p.to_path_buf(), g));
+            Ok(())
+        });
+        assert!(
+            chown_calls.is_empty(),
+            "must never chown a pre-existing parent directory"
+        );
+
+        let missing_dir = base.join("created");
+        let missing_socket = missing_dir.join("test.sock");
+        let created_new = ensure_socket_parent_dir(&missing_socket).unwrap();
+        assert!(created_new);
+        align_socket_parent_group_with(&missing_dir, created_new, 1234, |p, g| {
+            chown_calls.push((p.to_path_buf(), g));
+            Ok(())
+        });
+        assert_eq!(chown_calls, vec![(missing_dir, 1234)]);
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

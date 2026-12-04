@@ -90,9 +90,6 @@ class ModelPrediction:
     ood_threshold: float
     in_range: bool
     neighbors_used: int
-    regime: str = "single"
-    regime_ambiguous: bool = False
-    regime_gap_w: float = 0.0
 
 
 @dataclass(frozen=True)
