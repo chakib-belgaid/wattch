@@ -18,6 +18,13 @@ from typing import Any, Sequence
 from .schema import CalibrationPoint, ModelPrediction, RestFeatures
 
 
+# Identifies the predictor itself. Part of `model_digest`, so two records only share a digest
+# when the same algorithm ran on the same calibration points with the same parameters.
+# Change it whenever a change to this module can move a prediction.
+MODEL_ALGORITHM = "loess-ridge-huber-irls-3"
+_HUBER_DELTA_FLOOR_W = 0.75
+
+
 class UncalibratedModelError(RuntimeError):
     """Raised when predicting with a model that has not been fitted."""
 
@@ -90,6 +97,7 @@ class LocalKnnBackgroundModel:
         self._stds: list[float] = []
         self._x_std: list[list[float]] = []
         self._y: list[float] = []
+        self._huber_delta_w: float = _HUBER_DELTA_FLOOR_W
         self.ood_threshold: float = min_ood_threshold
         self.loo_mae_w: float | None = None
         self.loo_med_ae_w: float | None = None
@@ -135,25 +143,34 @@ class LocalKnnBackgroundModel:
         self._x_std = [self._standardize(row) for row in raw_x]
         self._y = [float(p.pkg_w) for p in self._points]
 
-        loo_abs_err: list[float] = []
-        loo_sq_err: list[float] = []
-        nn_dists: list[float] = []
-        for idx in range(len(self._points)):
-            pred, _std, ndist, _used = self._predict_std(self._x_std[idx], exclude_idx=idx)
-            err = abs(self._y[idx] - pred)
-            loo_abs_err.append(err)
-            loo_sq_err.append(err * err)
-            nn_dists.append(ndist)
+        # Pass 1 fixes the Huber threshold from the leave-one-out error at the floor threshold;
+        # pass 2 reports the leave-one-out error of the predictor that `predict()` then uses.
+        # Starting both from a clean state keeps `fit()` idempotent.
+        self.loo_mae_w = self.loo_med_ae_w = self.loo_rmse_w = None
+        self._huber_delta_w = _HUBER_DELTA_FLOOR_W
+        first_abs_err, _ = self._leave_one_out()
+        self._huber_delta_w = max(_HUBER_DELTA_FLOOR_W, 1.5 * statistics.median(first_abs_err))
+        loo_abs_err, nn_dists = self._leave_one_out()
 
         self.loo_mae_w = statistics.mean(loo_abs_err)
         self.loo_med_ae_w = statistics.median(loo_abs_err)
-        self.loo_rmse_w = math.sqrt(statistics.mean(loo_sq_err))
+        self.loo_rmse_w = math.sqrt(statistics.mean(e * e for e in loo_abs_err))
 
         nn_sorted = sorted(nn_dists)
         p95 = nn_sorted[min(len(nn_sorted) - 1, int(0.95 * len(nn_sorted)))]
         self.ood_threshold = max(self.min_ood_threshold, self.ood_quantile_mult * p95)
         self.model_digest = self._compute_digest()
         return self
+
+    def _leave_one_out(self) -> tuple[list[float], list[float]]:
+        """Absolute leave-one-out errors and nearest-neighbour distances of every point."""
+        abs_err: list[float] = []
+        nn_dists: list[float] = []
+        for idx in range(len(self._points)):
+            pred, _std, ndist, _used = self._predict_std(self._x_std[idx], exclude_idx=idx)
+            abs_err.append(abs(self._y[idx] - pred))
+            nn_dists.append(ndist)
+        return abs_err, nn_dists
 
     def _predict_std(
         self, x: Sequence[float], exclude_idx: int | None = None
@@ -180,7 +197,7 @@ class LocalKnnBackgroundModel:
         p = dim + 1
         rows = [[1.0] + [self._x_std[idx][j] - x[j] for j in range(dim)] for _, idx in top]
         ys = [self._y[idx] for _, idx in top]
-        huber_delta = max(0.75, 1.5 * (self.loo_med_ae_w or 0.75))
+        huber_delta = self._huber_delta_w
 
         eff_weights = list(weights)
         beta: list[float] | None = None
@@ -250,6 +267,9 @@ class LocalKnnBackgroundModel:
 
     def _compute_digest(self) -> str:
         payload = {
+            "algorithm": MODEL_ALGORITHM,
+            "ood_quantile_mult": self.ood_quantile_mult,
+            "min_ood_threshold": self.min_ood_threshold,
             "k": self.k,
             "use_cpu_frac": self.use_cpu_frac,
             "use_active_cpus": self.use_active_cpus,
@@ -272,6 +292,7 @@ class LocalKnnBackgroundModel:
         return {
             "kind": "LocalKnnBackgroundModel",
             "version": "0.4.0",
+            "algorithm": MODEL_ALGORITHM,
             "k": self.k,
             "use_cpu_frac": self.use_cpu_frac,
             "use_active_cpus": self.use_active_cpus,

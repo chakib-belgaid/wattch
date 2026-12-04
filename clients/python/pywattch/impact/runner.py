@@ -242,6 +242,9 @@ class SliceMetrics:
     high_switch_rate: bool
     gpu_w: float | None = None
     ane_w: float | None = None
+    # False when the target's own CPU time and wake-ups could not both be removed from the
+    # rest-of-system features (no per-target counters, or the perf guard tripped mid-window).
+    target_subtracted: bool = True
 
 
 def extract_slice_metrics(
@@ -311,6 +314,7 @@ def extract_slice_metrics(
     sys_sw_desc = smap.sys_vol_switches or smap.sys_ctxt_switches
     sys_wake_s = 0.0
     tgt_wake_s = 0.0
+    tgt_wake_seen = False
     if sys_sw_desc is not None and not high_sw:
         sw0 = m0.get(sys_sw_desc.local_source_id)
         sw1 = m1.get(sys_sw_desc.local_source_id)
@@ -331,8 +335,10 @@ def extract_slice_metrics(
         if csw0 is not None and csw1 is not None:
             d_cg, _ = counter_delta(csw0, csw1, smap.cgroup_vol_switches)
             tgt_wake_s = max(0.0, d_cg / dt_s)
+            tgt_wake_seen = True
 
     rest_wake_s = max(0.0, sys_wake_s - tgt_wake_s) if subtract_target else sys_wake_s
+    target_subtracted = (not subtract_target) or (tgt_cpu_frac is not None and tgt_wake_seen)
 
     cstate_usage_s: float | None = None
     if smap.cstate_usage:
@@ -360,6 +366,7 @@ def extract_slice_metrics(
         cstate_usage_s=cstate_usage_s,
         wrap_discontinuous=wrap_disc,
         high_switch_rate=high_sw,
+        target_subtracted=target_subtracted,
     )
 
 
@@ -458,6 +465,7 @@ def extract_interval_slice_metrics(
         high_switch_rate=False,
         gpu_w=_avg_power_for(smap.gpu_power),
         ane_w=_avg_power_for(smap.ane_power),
+        target_subtracted=(not subtract_target) or (tgt_cpu is not None),
     )
 
 
@@ -866,6 +874,7 @@ class ImpactRunner:
                 wrap_discontinuous=wrap_disc,
                 high_switch_rate=high_sw,
                 observer_cost_w=self.observer_cost_w,
+                target_isolated=during_metrics.target_subtracted,
             )
             record = self.estimator.estimate(obs)
             return ImpactRunResult(
@@ -880,8 +889,24 @@ class ImpactRunner:
             _cleanup_transient_cgroup(transient_cg)
 
 
+def _release_cpu_pinning() -> None:
+    """Let the calling process run on every CPU the host allows.
+
+    Calibration workers are forked and inherit the caller's affinity. A caller pinned to one
+    CPU would otherwise stack every worker of the multi-core ramp on that CPU, and the model
+    would be calibrated for a single core only.
+    """
+    if not hasattr(os, "sched_setaffinity"):
+        return
+    try:
+        os.sched_setaffinity(0, set(range(max(1, os.cpu_count() or 1))))
+    except OSError:
+        pass
+
+
 def _calibration_worker(wake_hz: float, duty_frac: float, duration_s: float) -> None:
     """Synthetic background pulse worker: `wake_hz` voluntary sleeps/s at `duty_frac` busy."""
+    _release_cpu_pinning()
     end_t = time.monotonic() + duration_s
     if wake_hz <= 0.0 and duty_frac <= 0.0:
         while time.monotonic() < end_t:

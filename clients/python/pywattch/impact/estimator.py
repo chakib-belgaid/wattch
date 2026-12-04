@@ -11,7 +11,7 @@ from .schema import (
     ValidityStatus,
 )
 
-ESTIMATOR_VERSION = "0.4.0-alpha"
+ESTIMATOR_VERSION = "0.4.1-alpha"
 DEFAULT_CLAIM_WORDING = (
     "Measured whole-package energy impact (measured boundary minus estimated "
     "rest-of-system counterfactual baseline); not the target's private energy."
@@ -30,11 +30,13 @@ class ImpactEstimator:
         anchor_gap_tol_w: float | None = 0.50,
         divergence_tol_w: float = 0.75,
         repeat_noise_floor_w: float = 0.07,
+        divergence_sigma: float = 2.0,
     ) -> None:
         self.model = model
         self.anchor_gap_tol_w = None if anchor_gap_tol_w is None else float(anchor_gap_tol_w)
         self.divergence_tol_w = float(divergence_tol_w)
         self.repeat_noise_floor_w = float(repeat_noise_floor_w)
+        self.divergence_sigma = float(divergence_sigma)
 
     def estimate(self, obs: RunObservation) -> ImpactRecord:
         reasons: list[str] = []
@@ -91,7 +93,8 @@ class ImpactEstimator:
                 1.0 * (self.model.loo_med_ae_w or 0.50) if self.model is not None else 0.50,
             )
         )
-        explained_shift_w = 0.0
+        model_unc_w = 0.0
+        anchors_in_range = True
 
         if self.model is None or not self.model.is_fitted:
             reasons.append("model_uncalibrated")
@@ -102,20 +105,16 @@ class ImpactEstimator:
             ood_threshold = pred_during.ood_threshold
             in_range = pred_during.in_range
 
-            anchors: list[float] = []
-            anchor_preds: list[float] = []
-            if obs.pre is not None:
-                p_pre = self.model.predict(obs.pre.rest)
-                anchors.append(obs.pre.pkg_w - p_pre.predicted_w)
-                anchor_preds.append(p_pre.predicted_w)
-            if obs.post is not None:
-                p_post = self.model.predict(obs.post.rest)
-                anchors.append(obs.post.pkg_w - p_post.predicted_w)
-                anchor_preds.append(p_post.predicted_w)
+            model_unc_w = pred_during.local_std_w
 
-            if anchor_preds:
-                mean_anchor_pred = sum(anchor_preds) / len(anchor_preds)
-                explained_shift_w = abs(pred_during.predicted_w - mean_anchor_pred)
+            anchors: list[float] = []
+            for anchor_slice in (obs.pre, obs.post):
+                if anchor_slice is None:
+                    continue
+                p_anchor = self.model.predict(anchor_slice.rest)
+                anchors.append(anchor_slice.pkg_w - p_anchor.predicted_w)
+                model_unc_w = max(model_unc_w, p_anchor.local_std_w)
+                anchors_in_range = anchors_in_range and p_anchor.in_range
 
             if len(anchors) == 2:
                 anchor_w = 0.5 * (anchors[0] + anchors[1])
@@ -132,6 +131,15 @@ class ImpactEstimator:
 
             if not in_range:
                 reasons.append("out_of_calibrated_range")
+            if not anchors_in_range:
+                # The anchor residual would itself be an extrapolation.
+                reasons.append("anchor_out_of_calibrated_range")
+            if not obs.target_isolated:
+                # `during_rest` still contains the target, so the model would explain the
+                # target's own power away as background.
+                reasons.append("target_not_isolated")
+
+            if not (in_range and anchors_in_range and obs.target_isolated):
                 # Fallback to level-only baseline when available, never silently extrapolate
                 if level_base_w is not None:
                     fb_imp_w = obs.target_pkg_w - level_base_w
@@ -179,12 +187,15 @@ class ImpactEstimator:
             and abs(drift_pair.impact_w - level_pair.impact_w) > self.divergence_tol_w
         ):
             div_w = abs(drift_pair.impact_w - level_pair.impact_w)
-            # Only degrade when the divergence is NOT explained by a commensurate modeled
-            # rest-of-system shift with an intact pre/post anchor.
+            # With an intact anchor the divergence *is* the model's predicted rest-of-system
+            # shift, so "the model explains it" is true by construction and proves nothing.
+            # Only keep the record VALID when that shift clearly exceeds the model's own local
+            # uncertainty at the states involved (during window and anchors).
             anchor_ok = (
                 model_anchor_gap_w is None or model_anchor_gap_w <= eff_anchor_tol_w
             )
-            if not (in_range and anchor_ok and explained_shift_w >= 0.5 * div_w):
+            resolved = div_w >= self.divergence_sigma * model_unc_w
+            if not (in_range and anchor_ok and resolved):
                 reasons.append("level_drift_divergence")
 
         if level_pair.impact_w is None and drift_pair.impact_w is None:

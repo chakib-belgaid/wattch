@@ -551,3 +551,188 @@ def test_cli_status_budget_and_abba_compare(tmp_path, capsys):
         assert cmp_out["summary"]["b"]["count"] == 2
     finally:
         daemon.close()
+
+
+def _noisy_calibration_bank(noise_w: float = 1.5) -> list[CalibrationPoint]:
+    """Calibration bank whose points alternate +/- `noise_w` around the host curve."""
+    return [
+        CalibrationPoint(
+            wake_s=p.wake_s,
+            cpu_frac=p.cpu_frac,
+            pkg_w=p.pkg_w + (noise_w if i % 2 == 0 else -noise_w),
+            label=p.label,
+        )
+        for i, p in enumerate(_calibration_bank())
+    ]
+
+
+def test_divergence_within_model_uncertainty_is_degraded():
+    # A model-driven correction that is not clearly larger than the model's own local
+    # uncertainty must not pass as VALID just because the model produced it.
+    model = LocalKnnBackgroundModel(k=6).fit(_noisy_calibration_bank())
+    est = ImpactEstimator(model=model, anchor_gap_tol_w=0.8, divergence_tol_w=0.75)
+    bg_pre = RestFeatures(wake_s=50.0, cpu_frac=0.05)
+    obs = RunObservation(
+        run_id="weakly-explained-drift",
+        target_duration_s=5.0,
+        target_pkg_w=_synthetic_host_curve(100.0, 0.15) + 2.0,
+        during_rest=RestFeatures(wake_s=100.0, cpu_frac=0.15),
+        pre=BackgroundSlice(pkg_w=_synthetic_host_curve(50.0, 0.05), duration_s=3.0, rest=bg_pre),
+        post=BackgroundSlice(pkg_w=_synthetic_host_curve(50.0, 0.05), duration_s=3.0, rest=bg_pre),
+    )
+    rec = est.estimate(obs)
+    div_w = abs(rec.drift_adjusted.impact_w - rec.level.impact_w)
+    local_std_w = model.predict(obs.during_rest).local_std_w
+    assert rec.in_calibrated_range
+    assert div_w > 0.75  # the two estimates disagree by more than the tolerance
+    assert div_w < 2.0 * local_std_w  # ... by less than twice the model's local uncertainty
+    assert "level_drift_divergence" in rec.reasons
+    assert rec.validity == ValidityStatus.DEGRADED
+
+
+def test_anchor_outside_calibrated_range_falls_back_to_level():
+    model = LocalKnnBackgroundModel(k=5).fit(_calibration_bank())
+    est = ImpactEstimator(model=model)
+    obs = RunObservation(
+        run_id="ood-anchor",
+        target_duration_s=10.0,
+        target_pkg_w=12.0,
+        during_rest=RestFeatures(wake_s=100.0, cpu_frac=0.10),
+        pre=BackgroundSlice(pkg_w=40.0, duration_s=5.0, rest=RestFeatures(wake_s=100.0, cpu_frac=9.0)),
+    )
+    rec = est.estimate(obs)
+    assert rec.in_calibrated_range  # the during-window state itself is calibrated
+    assert "anchor_out_of_calibrated_range" in rec.reasons
+    assert rec.validity == ValidityStatus.DEGRADED
+    assert rec.drift_adjusted.baseline_w == rec.level.baseline_w
+
+
+def test_target_not_isolated_falls_back_to_level():
+    # Without per-target counters the "rest" features still contain the target itself, so the
+    # model would explain the target's own power away as background.
+    model = LocalKnnBackgroundModel(k=5).fit(_calibration_bank())
+    est = ImpactEstimator(model=model)
+    bg = RestFeatures(wake_s=100.0, cpu_frac=0.10)
+    bg_w = _synthetic_host_curve(100.0, 0.10)
+    obs = RunObservation(
+        run_id="no-cgroup",
+        target_duration_s=10.0,
+        target_pkg_w=_synthetic_host_curve(300.0, 0.35),
+        during_rest=RestFeatures(wake_s=300.0, cpu_frac=0.35),  # system-wide, target included
+        pre=BackgroundSlice(pkg_w=bg_w, duration_s=5.0, rest=bg),
+        post=BackgroundSlice(pkg_w=bg_w, duration_s=5.0, rest=bg),
+        target_isolated=False,
+    )
+    rec = est.estimate(obs)
+    assert "target_not_isolated" in rec.reasons
+    assert rec.validity == ValidityStatus.DEGRADED
+    assert rec.drift_adjusted.baseline_w == rec.level.baseline_w
+    assert abs(rec.drift_adjusted.impact_w - rec.level.impact_w) < 1e-9
+
+
+def _cumulative_desc(sid: int, path: str, unit: str = "COUNTER", kind: str = "OTHER"):
+    from pywattch._messages import SourceDescriptor
+
+    return SourceDescriptor(
+        local_source_id=sid,
+        source_uid=f"fake://n/{path}",
+        node_id="n",
+        backend="fake",
+        kind=kind,
+        unit=unit,
+        temporality="CUMULATIVE",
+        evidence_class="OS_TELEMETRY",
+        source_path=path,
+        clock_domain="monotonic",
+        sampling_mode="POLLING",
+    )
+
+
+def test_slice_metrics_report_whether_target_was_subtracted():
+    from pywattch._messages import RawSample, RawSampleBatch
+    from pywattch.impact.runner import SourceMap, extract_slice_metrics
+
+    pkg = _cumulative_desc(1, "cpu/package/0/energy", "MICROJOULE", "CPU_PACKAGE_ENERGY")
+    sched = _cumulative_desc(2, "scheduler/schedstat/cpu_time_ns", "NANOSECOND")
+    sys_sw = _cumulative_desc(3, "system/scheduler/voluntary_switches")
+    cg_cpu = _cumulative_desc(10, "cgroup/cpu/usage_ns", "NANOSECOND")
+    cg_sw = _cumulative_desc(11, "cgroup/scheduler/voluntary_switches")
+
+    def batch(seq: int, t_ns: int, e_uj: float, cpu_ns: int, sw: int, with_cgroup: bool):
+        samples = [
+            RawSample(1, seq, t_ns, e_uj),
+            RawSample(2, seq, t_ns, cpu_ns),
+            RawSample(3, seq, t_ns, sw),
+        ]
+        if with_cgroup:
+            samples += [RawSample(10, seq, t_ns, cpu_ns // 2), RawSample(11, seq, t_ns, sw // 2)]
+        return RawSampleBatch("r", "n", seq, tuple(samples))
+
+    # No per-target counters (no cgroup): "rest" is the whole system, target included.
+    smap = SourceMap.from_sources([pkg, sched, sys_sw], n_cpus=4)
+    sl = extract_slice_metrics(
+        batch(0, 0, 0.0, 0, 0, False),
+        batch(1, 1_000_000_000, 10e6, 400_000_000, 1000, False),
+        smap,
+        subtract_target=True,
+    )
+    assert sl.target_subtracted is False
+    assert sl.rest_wake_s == sl.sys_wake_s
+
+    # Per-target counters present: target removed from the rest features.
+    smap_cg = SourceMap.from_sources([pkg, sched, sys_sw, cg_cpu, cg_sw], n_cpus=4)
+    sl_cg = extract_slice_metrics(
+        batch(0, 0, 0.0, 0, 0, True),
+        batch(1, 1_000_000_000, 10e6, 400_000_000, 1000, True),
+        smap_cg,
+        subtract_target=True,
+    )
+    assert sl_cg.target_subtracted is True
+    assert abs(sl_cg.rest_wake_s - 500.0) < 1e-6
+
+    # Background-only slices have nothing to subtract.
+    sl_bg = extract_slice_metrics(
+        batch(0, 0, 0.0, 0, 0, False),
+        batch(1, 1_000_000_000, 10e6, 400_000_000, 1000, False),
+        smap,
+        subtract_target=False,
+    )
+    assert sl_bg.target_subtracted is True
+
+
+def test_model_fit_is_idempotent_on_noisy_calibration():
+    pts = _noisy_calibration_bank()
+    model = LocalKnnBackgroundModel(k=6).fit(pts)
+    first = (model.loo_mae_w, model.loo_med_ae_w, model.loo_rmse_w)
+    assert model.loo_med_ae_w > 0.5  # regime where the Huber threshold depends on the LOO error
+    model.fit(pts)
+    assert (model.loo_mae_w, model.loo_med_ae_w, model.loo_rmse_w) == first
+
+
+def test_model_digest_covers_ood_parameters_and_algorithm(monkeypatch):
+    from pywattch.impact import model as model_mod
+
+    pts = _calibration_bank()
+    base = LocalKnnBackgroundModel(k=5).fit(pts)
+    wider = LocalKnnBackgroundModel(k=5, min_ood_threshold=3.0).fit(pts)
+    assert wider.model_digest != base.model_digest
+
+    assert base.to_dict()["algorithm"] == model_mod.MODEL_ALGORITHM
+    monkeypatch.setattr(model_mod, "MODEL_ALGORITHM", "some-other-predictor")
+    assert LocalKnnBackgroundModel(k=5).fit(pts).model_digest != base.model_digest
+
+
+def test_calibration_workers_release_inherited_cpu_pinning(monkeypatch):
+    # A caller pinned to one CPU (as wattch-lab experiments are) must not stack every
+    # calibration worker on that CPU.
+    import os
+
+    from pywattch.impact import runner as runner_mod
+
+    calls: list[tuple[int, set[int]]] = []
+    monkeypatch.setattr(os, "cpu_count", lambda: 4)
+    monkeypatch.setattr(
+        os, "sched_setaffinity", lambda pid, cpus: calls.append((pid, set(cpus))), raising=False
+    )
+    runner_mod._release_cpu_pinning()
+    assert calls == [(0, {0, 1, 2, 3})]
