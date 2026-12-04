@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pywattch"
-version = "0.3.0"
+version = "0.4.0"
 description = "Wattch energy measurement client: pyJoules-style API backed by a Wattch daemon socket"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -24,6 +24,7 @@ Repository = "https://github.com/chakib-belgaid/wattch"
 
 [project.scripts]
 wattch-energytest = "pywattch.energytest.__main__:main"
+wattch-impact = "pywattch.impact.cli:main"
 
 [project.optional-dependencies]
 profiler = ["pyinstrument>=4.6"]

@@ -787,7 +787,7 @@ dependencies = [
 
 [[package]]
 name = "wattch-cli"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -802,7 +802,7 @@ dependencies = [
 
 [[package]]
 name = "wattch-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "serde",
  "thiserror",
@@ -810,7 +810,7 @@ dependencies = [
 
 [[package]]
 name = "wattch-daemon"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "nix 0.29.0",
  "thiserror",
@@ -821,7 +821,7 @@ dependencies = [
 
 [[package]]
 name = "wattch-mcp"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "clap",
  "libc",
@@ -837,12 +837,13 @@ dependencies = [
 
 [[package]]
 name = "wattch-powerd"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "clap",
  "ctrlc",
  "indexmap",
+ "libc",
  "listenfd",
  "perf-event2",
  "plist",
@@ -857,7 +858,7 @@ dependencies = [
 
 [[package]]
 name = "wattch-protocol"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "nix 0.29.0",
  "serde",
@@ -868,7 +869,7 @@ dependencies = [
 
 [[package]]
 name = "wattch-testd"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "clap",

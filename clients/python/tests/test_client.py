@@ -22,7 +22,7 @@ from pywattch._messages import (
 def test_hello_exposes_sources(fake_daemon):
     with WattchClient(fake_daemon.socket_path) as client:
         assert client.node_id == "fake-node"
-        assert client.protocol_version == "0.3.0"
+        assert client.protocol_version == "0.4.0"
         assert client.clock_instance_id == "fake-clock-instance"
         assert client.hello.daemon_name == "fake-daemon"
         paths = [s.source_path for s in client.sources]
@@ -38,10 +38,10 @@ def test_hello_exposes_sources(fake_daemon):
 
 
 def test_live_protocol_accepts_patch_compatible_versions():
-    assert client_module._compatible_protocol_version("0.3.0")
-    assert client_module._compatible_protocol_version("0.3.99")
-    assert not client_module._compatible_protocol_version("0.2.99")
-    assert not client_module._compatible_protocol_version("0.4.0")
+    assert client_module._compatible_protocol_version("0.4.0")
+    assert client_module._compatible_protocol_version("0.4.99")
+    assert not client_module._compatible_protocol_version("0.3.99")
+    assert not client_module._compatible_protocol_version("0.5.0")
     assert not client_module._compatible_protocol_version("garbage")
 
 

@@ -84,6 +84,7 @@ fn serves_example_scenario_over_socket() {
             interval_ms: 10,
             source_ids: vec![],
             event_reads: false,
+            cgroup_path: None,
         }),
     )
     .unwrap();
@@ -185,6 +186,7 @@ fn quality_faults_cross_the_live_socket_without_faking_source_clocks() {
             interval_ms: 10,
             source_ids: vec![],
             event_reads: false,
+            cgroup_path: None,
         }),
     )
     .unwrap();

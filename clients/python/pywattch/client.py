@@ -1,4 +1,4 @@
-"""Blocking Wattch protocol v0.3 client over a Unix socket."""
+"""Blocking Wattch protocol v0.4 client over a Unix socket."""
 
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ from ._messages import (
 )
 from .errors import WattchConnectionError, WattchDaemonError, WattchProtocolError
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 # Fine-grained RAPL energy counters are a documented side channel (PLATYPUS,
 # CVE-2020-8694); wattch-powerd's socket -- not the RAPL files -- is the
@@ -130,6 +130,7 @@ class WattchClient:
         self._sock.settimeout(CONTROL_TIMEOUT_S)
         self._active_run_id: str | None = None
         self._accepted_source_ids: frozenset[int] = frozenset()
+        self._dynamic_sources: tuple[SourceDescriptor, ...] = ()
         self._last_batch_sequence_no: int | None = None
         self._last_event_batch_sequence_no: int | None = None
         self._last_event_monotonic_ns: int | None = None
@@ -175,7 +176,7 @@ class WattchClient:
 
     @property
     def sources(self) -> tuple[SourceDescriptor, ...]:
-        return self.hello.sources
+        return self.hello.sources + self._dynamic_sources
 
     @property
     def node_id(self) -> str:
@@ -190,7 +191,7 @@ class WattchClient:
         return self.hello.clock_instance_id
 
     def source_by_id(self, source_id: int) -> SourceDescriptor:
-        for source in self.hello.sources:
+        for source in self.sources:
             if source.local_source_id == source_id:
                 return source
         raise KeyError(f"unknown source id {source_id}")
@@ -206,6 +207,7 @@ class WattchClient:
         on_raw_batch: Callable[[RawSampleBatch], None] | None = None,
         on_event_batch: Callable[[EventBatch], None] | None = None,
         event_reads: bool = False,
+        cgroup_path: str | None = None,
     ) -> StartCaptureAck:
         """Start a capture; with ``event_reads`` ask the daemon to read its
         sources at each event. Check ``ack.event_reads``: a daemon may not
@@ -220,7 +222,7 @@ class WattchClient:
             self._require_uint(source_id, 32, "source_id")
         if len(requested) != len(set(requested)):
             raise WattchProtocolError("source_ids must not contain duplicates")
-        advertised = {source.local_source_id for source in self.sources}
+        advertised = {source.local_source_id for source in self.hello.sources}
         accepted_expected = set(requested) if requested else advertised
         unknown = accepted_expected - advertised
         if unknown:
@@ -229,7 +231,13 @@ class WattchClient:
         write_frame(
             self._sock,
             FrameKind.START_CAPTURE,
-            encode_start_capture(run_id, interval_ms, requested, effective_event_reads),
+            encode_start_capture(
+                run_id,
+                interval_ms,
+                requested,
+                effective_event_reads,
+                cgroup_path=cgroup_path,
+            ),
         )
         ack = self._read_expected(FrameKind.START_CAPTURE_ACK, "StartCaptureAck")
         if not isinstance(ack, StartCaptureAck):
@@ -238,17 +246,28 @@ class WattchClient:
             )
         for source_id in ack.accepted_source_ids:
             self._require_uint(source_id, 32, "accepted_source_id")
+        dynamic_ids = [s.local_source_id for s in ack.dynamic_sources]
+        for source_id in dynamic_ids:
+            self._require_uint(source_id, 32, "dynamic_source.local_source_id")
+        if len(dynamic_ids) != len(set(dynamic_ids)):
+            raise WattchProtocolError("StartCaptureAck dynamic_sources has duplicate ids")
+        if set(dynamic_ids) & advertised:
+            raise WattchProtocolError(
+                "StartCaptureAck dynamic_sources overlaps static HelloResponse sources"
+            )
         accepted = set(ack.accepted_source_ids)
         if ack.run_id != run_id:
             raise WattchProtocolError(
                 f"StartCaptureAck run_id {ack.run_id!r} does not match {run_id!r}"
             )
-        if len(accepted) != len(ack.accepted_source_ids) or accepted != accepted_expected:
+        expected_with_dynamic = accepted_expected | set(dynamic_ids)
+        if len(accepted) != len(ack.accepted_source_ids) or accepted != expected_with_dynamic:
             raise WattchProtocolError(
                 "StartCaptureAck accepted_source_ids do not match the requested source set"
             )
         self._active_run_id = run_id
         self._accepted_source_ids = frozenset(accepted)
+        self._dynamic_sources = ack.dynamic_sources
         self._last_batch_sequence_no = None
         self._last_event_batch_sequence_no = None
         self._last_event_monotonic_ns = None
@@ -867,6 +886,7 @@ class WattchClient:
     def _clear_capture(self) -> None:
         self._active_run_id = None
         self._accepted_source_ids = frozenset()
+        self._dynamic_sources = ()
         self._last_batch_sequence_no = None
         self._last_event_batch_sequence_no = None
         self._last_event_monotonic_ns = None

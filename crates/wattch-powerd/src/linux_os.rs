@@ -18,6 +18,7 @@ use wattch_daemon::SampleBackend;
 #[derive(Clone, Debug)]
 pub struct LinuxOsPaths {
     pub proc_stat: PathBuf,
+    pub proc_schedstat: PathBuf,
     pub cpu_root: PathBuf,
     pub thermal_root: PathBuf,
     pub wakeup_root: PathBuf,
@@ -27,6 +28,7 @@ impl Default for LinuxOsPaths {
     fn default() -> Self {
         Self {
             proc_stat: PathBuf::from("/proc/stat"),
+            proc_schedstat: PathBuf::from("/proc/schedstat"),
             cpu_root: PathBuf::from("/sys/devices/system/cpu"),
             thermal_root: PathBuf::from("/sys/class/thermal"),
             wakeup_root: PathBuf::from("/sys/class/wakeup"),
@@ -75,6 +77,7 @@ pub struct LinuxOsBackend {
     descriptors: Vec<SourceDescriptor>,
     proc_stat_path: Option<PathBuf>,
     proc_stat_sources: Vec<ProcStatSource>,
+    schedstat_source: Option<(u32, PathBuf)>,
     file_sources: Vec<FileSource>,
 }
 
@@ -84,10 +87,12 @@ impl LinuxOsBackend {
             descriptors: Vec::new(),
             proc_stat_path: None,
             proc_stat_sources: Vec::new(),
+            schedstat_source: None,
             file_sources: Vec::new(),
         };
 
         backend.probe_proc_stat(&paths.proc_stat, node_id);
+        backend.probe_proc_schedstat(&paths.proc_schedstat, node_id);
         backend.probe_cpu_sysfs(&paths.cpu_root, node_id);
         backend.probe_thermal_sysfs(&paths.thermal_root, node_id);
         backend.probe_wakeup_sources(&paths.wakeup_root, node_id);
@@ -266,6 +271,7 @@ impl LinuxOsBackend {
                     .map(|name| name.trim().to_string())
                     .filter(|name| !name.is_empty())
                     .unwrap_or_else(|| format!("state{state_index}"));
+                let state_name_for_usage = state_name.clone();
                 let mut labels = BTreeMap::new();
                 labels.insert("cpu".to_string(), cpu_index.to_string());
                 labels.insert("state".to_string(), state_name);
@@ -287,6 +293,28 @@ impl LinuxOsBackend {
                     transform: FileTransform::UnsignedMultiply(1_000),
                 });
                 self.descriptors.push(descriptor);
+
+                let usage_path = state_dir.join("usage");
+                if is_numeric_file(&usage_path) {
+                    let mut ulabels = BTreeMap::new();
+                    ulabels.insert("cpu".to_string(), cpu_index.to_string());
+                    ulabels.insert("state".to_string(), state_name_for_usage);
+                    ulabels.insert("state_index".to_string(), state_index.to_string());
+                    let udesc = self.descriptor(
+                        node_id,
+                        &format!("cpu/{cpu_index}/cstate/{state_index}/usage"),
+                        SourceKind::WakeupCounter,
+                        Unit::Counter,
+                        Temporality::Cumulative,
+                        ulabels,
+                    );
+                    self.file_sources.push(FileSource {
+                        source_id: udesc.local_source_id,
+                        path: usage_path,
+                        transform: FileTransform::UnsignedInteger,
+                    });
+                    self.descriptors.push(udesc);
+                }
             }
 
             for (name, path) in [
@@ -358,6 +386,27 @@ impl LinuxOsBackend {
         }
     }
 
+    fn probe_proc_schedstat(&mut self, path: &Path, node_id: &str) {
+        let Ok(raw) = fs::read_to_string(path) else {
+            return;
+        };
+        if parse_schedstat_cpu_time_ns(&raw).is_none() {
+            return;
+        }
+        let mut labels = BTreeMap::new();
+        labels.insert("kernel_field".to_string(), "rq_cpu_time".to_string());
+        let descriptor = self.descriptor(
+            node_id,
+            "scheduler/schedstat/cpu_time_ns",
+            SourceKind::Other,
+            Unit::Nanosecond,
+            Temporality::Cumulative,
+            labels,
+        );
+        self.schedstat_source = Some((descriptor.local_source_id, path.to_path_buf()));
+        self.descriptors.push(descriptor);
+    }
+
     fn probe_wakeup_sources(&mut self, root: &Path, node_id: &str) {
         let mut seen_names = BTreeSet::new();
         for source_dir in sorted_dirs(root, "wakeup") {
@@ -427,6 +476,16 @@ impl SampleBackend for LinuxOsBackend {
             }
         }
 
+        if let Some((source_id, ref path)) = self.schedstat_source {
+            if let Ok(raw) = fs::read_to_string(path) {
+                if let Some(ns) =
+                    parse_schedstat_cpu_time_ns(&raw).and_then(|value| i64::try_from(value).ok())
+                {
+                    readings.push((source_id, RawValue::I64(ns)));
+                }
+            }
+        }
+
         for source in &self.file_sources {
             let Ok(raw) = fs::read_to_string(&source.path) else {
                 continue;
@@ -457,6 +516,28 @@ impl SampleBackend for LinuxOsBackend {
         }
         readings
     }
+}
+
+fn parse_schedstat_cpu_time_ns(raw: &str) -> Option<u64> {
+    let mut total: u64 = 0;
+    let mut found = false;
+    for line in raw.lines() {
+        let mut parts = line.split_whitespace();
+        let Some(key) = parts.next() else {
+            continue;
+        };
+        if !key.starts_with("cpu") || key == "cpu" {
+            continue;
+        }
+        // /proc/schedstat cpuN fields (1-indexed after cpuN): field 7 is rq_cpu_time (ns)
+        if let Some(ns_str) = parts.nth(6) {
+            if let Ok(ns) = ns_str.parse::<u64>() {
+                total = total.saturating_add(ns);
+                found = true;
+            }
+        }
+    }
+    found.then_some(total)
 }
 
 #[derive(Default)]
@@ -577,6 +658,7 @@ mod tests {
         let mut backend = LinuxOsBackend::new(
             LinuxOsPaths {
                 proc_stat,
+                proc_schedstat: PathBuf::from("/nonexistent/schedstat"),
                 cpu_root,
                 thermal_root,
                 wakeup_root,
@@ -620,6 +702,7 @@ mod tests {
         let result = LinuxOsBackend::new(
             LinuxOsPaths {
                 proc_stat: root.join("missing-proc"),
+                proc_schedstat: PathBuf::from("/nonexistent/schedstat"),
                 cpu_root: root.join("missing-cpu"),
                 thermal_root: root.join("missing-thermal"),
                 wakeup_root: root.join("missing-wakeup-sources"),
@@ -645,6 +728,7 @@ mod tests {
         let mut backend = LinuxOsBackend::new(
             LinuxOsPaths {
                 proc_stat: root.join("missing-proc"),
+                proc_schedstat: PathBuf::from("/nonexistent/schedstat"),
                 cpu_root: root.join("missing-cpu"),
                 thermal_root,
                 wakeup_root: root.join("missing-wakeup-sources"),
@@ -670,6 +754,7 @@ mod tests {
         let backend = LinuxOsBackend::new(
             LinuxOsPaths {
                 proc_stat: root.join("missing-proc"),
+                proc_schedstat: PathBuf::from("/nonexistent/schedstat"),
                 cpu_root,
                 thermal_root: root.join("missing-thermal"),
                 wakeup_root: root.join("missing-wakeup-sources"),
@@ -686,6 +771,51 @@ mod tests {
         assert_eq!(uids.len(), 2);
         assert!(uids.iter().any(|uid| uid.contains("/cstate/1/")));
         assert!(uids.iter().any(|uid| uid.contains("/cstate/2/")));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn probes_schedstat_and_cstate_usage() {
+        let root = temp_root();
+        let schedstat = root.join("schedstat");
+        fs::write(
+            &schedstat,
+            "version 15\ntimestamp 12345\ncpu0 0 0 0 0 0 0 111111 222 333\ncpu1 0 0 0 0 0 0 222222 444 555\n",
+        )
+        .unwrap();
+        let cpu_root = root.join("cpu");
+        let state_root = cpu_root.join("cpu0/cpuidle/state2");
+        fs::create_dir_all(&state_root).unwrap();
+        fs::write(state_root.join("name"), "C6\n").unwrap();
+        fs::write(state_root.join("time"), "500\n").unwrap();
+        fs::write(state_root.join("usage"), "77\n").unwrap();
+
+        let mut backend = LinuxOsBackend::new(
+            LinuxOsPaths {
+                proc_stat: root.join("missing-proc"),
+                proc_schedstat: schedstat,
+                cpu_root,
+                thermal_root: root.join("missing-thermal"),
+                wakeup_root: root.join("missing-wakeup-sources"),
+            },
+            "node-0",
+        )
+        .unwrap();
+        let readings = backend.sample();
+
+        let sched = backend
+            .descriptors()
+            .iter()
+            .find(|s| s.source_path == "scheduler/schedstat/cpu_time_ns")
+            .unwrap();
+        assert!(readings.contains(&(sched.local_source_id, RawValue::I64(333_333))));
+
+        let usage = backend
+            .descriptors()
+            .iter()
+            .find(|s| s.source_path == "cpu/0/cstate/2/usage")
+            .unwrap();
+        assert!(readings.contains(&(usage.local_source_id, RawValue::I64(77))));
         fs::remove_dir_all(root).unwrap();
     }
 }

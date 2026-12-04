@@ -1,0 +1,444 @@
+"""Unit tests for pywattch.impact (ADR 0004 counterfactual impact estimator)."""
+from __future__ import annotations
+
+import math
+
+import pytest
+
+from pywattch.impact import (
+    BackgroundSlice,
+    CalibrationPoint,
+    ImpactEstimator,
+    LocalKnnBackgroundModel,
+    RestFeatures,
+    RunObservation,
+    UncalibratedModelError,
+    ValidityStatus,
+)
+
+
+def _synthetic_host_curve(wake_s: float, cpu_frac: float) -> float:
+    """Concave C-state wakeup curve + linear compute slope mimicking Rocket Lake."""
+    return 3.2 + 1.05 * math.log1p(wake_s) + 18.0 * cpu_frac
+
+
+def _calibration_bank() -> list[CalibrationPoint]:
+    pts: list[CalibrationPoint] = []
+    for wake in (0.0, 10.0, 50.0, 100.0, 300.0, 1000.0, 2000.0):
+        for cpu in (0.0, 0.05, 0.15, 0.35, 0.6):
+            pts.append(
+                CalibrationPoint(
+                    wake_s=wake,
+                    cpu_frac=cpu,
+                    pkg_w=_synthetic_host_curve(wake, cpu),
+                    label=f"w{int(wake)}_c{cpu:.2f}",
+                )
+            )
+    return pts
+
+
+def test_model_fit_predict_save_load(tmp_path):
+    model = LocalKnnBackgroundModel(k=5)
+    assert not model.is_fitted
+    with pytest.raises(UncalibratedModelError):
+        model.predict(RestFeatures(wake_s=100.0, cpu_frac=0.1))
+
+    model.fit(_calibration_bank())
+    assert model.is_fitted
+    assert model.n_samples == 35
+    assert model.loo_mae_w is not None and model.loo_mae_w < 1.5
+    assert model.model_digest != "uncalibrated"
+
+    pred = model.predict(RestFeatures(wake_s=100.0, cpu_frac=0.15))
+    assert pred.in_range
+    assert abs(pred.predicted_w - _synthetic_host_curve(100.0, 0.15)) < 1.0
+
+    # Extreme out-of-distribution point must be flagged out of range
+    ood = model.predict(RestFeatures(wake_s=100.0, cpu_frac=8.0))
+    assert not ood.in_range
+    assert ood.nearest_dist > ood.ood_threshold
+
+    p = tmp_path / "host_model.json"
+    model.save(p)
+    reloaded = LocalKnnBackgroundModel.load(p)
+    assert reloaded.model_digest == model.model_digest
+    pred2 = reloaded.predict(RestFeatures(wake_s=100.0, cpu_frac=0.15))
+    assert abs(pred2.predicted_w - pred.predicted_w) < 1e-9
+
+
+def test_estimator_stationary_and_drifting_background():
+    model = LocalKnnBackgroundModel(k=5).fit(_calibration_bank())
+    est = ImpactEstimator(model=model, anchor_gap_tol_w=0.5, divergence_tol_w=0.75)
+
+    # 1. Stationary background: pre == during == post, target adds +2.5 W
+    bg_rest = RestFeatures(wake_s=100.0, cpu_frac=0.10)
+    bg_w = _synthetic_host_curve(100.0, 0.10) + 0.4  # +0.4 W boot offset absorbed by anchor!
+    obs = RunObservation(
+        run_id="stationary-1",
+        target_duration_s=10.0,
+        target_pkg_w=bg_w + 2.5,
+        during_rest=bg_rest,
+        pre=BackgroundSlice(pkg_w=bg_w, duration_s=5.0, rest=bg_rest),
+        post=BackgroundSlice(pkg_w=bg_w, duration_s=5.0, rest=bg_rest),
+        observer_cost_w=-0.011,
+        target_counters={"usage_usec": 500_000.0, "voluntary_switches": 1000.0},
+    )
+    rec = est.estimate(obs)
+    assert rec.validity == ValidityStatus.VALID
+    assert rec.reasons == ()
+    assert abs(rec.level.impact_w - 2.5) < 1e-6
+    assert abs(rec.drift_adjusted.impact_w - 2.5) < 1e-6
+    assert abs(rec.drift_adjusted.impact_j - 25.0) < 1e-5
+    assert rec.to_dict()["validity"] == "VALID"
+
+    # 2. Drifting background: rest shifts from (100 Hz, 0.10) -> (1000 Hz, 0.10) during run,
+    #    target adds +1.0 W on top of the shifted background.
+    #    Level-only over-estimates by the background jump; drift-adjusted tracks it!
+    bg_during_rest = RestFeatures(wake_s=1000.0, cpu_frac=0.10)
+    bg_pre_w = _synthetic_host_curve(100.0, 0.10)
+    bg_during_w = _synthetic_host_curve(1000.0, 0.10)
+    obs_drift = RunObservation(
+        run_id="drift-1",
+        target_duration_s=10.0,
+        target_pkg_w=bg_during_w + 1.0,
+        during_rest=bg_during_rest,
+        pre=BackgroundSlice(pkg_w=bg_pre_w, duration_s=5.0, rest=bg_rest),
+        post=BackgroundSlice(pkg_w=bg_during_w, duration_s=5.0, rest=bg_during_rest),
+    )
+    rec_d = est.estimate(obs_drift)
+    assert abs(rec_d.drift_adjusted.impact_w - 1.0) < abs(rec_d.level.impact_w - 1.0)
+    assert abs(rec_d.drift_adjusted.impact_w - 1.0) < 0.7
+
+
+def test_estimator_validity_guards_ood_wrap_high_switch():
+    model = LocalKnnBackgroundModel(k=5).fit(_calibration_bank())
+    est = ImpactEstimator(model=model)
+
+    # Wrap discontinuity -> INVALID
+    bad_wrap = RunObservation(
+        run_id="wrap-bad",
+        target_duration_s=10.0,
+        target_pkg_w=12.0,
+        during_rest=RestFeatures(wake_s=100.0, cpu_frac=0.1),
+        pre=BackgroundSlice(pkg_w=8.0, duration_s=5.0, rest=RestFeatures(wake_s=100.0, cpu_frac=0.1)),
+        wrap_discontinuous=True,
+    )
+    rec_w = est.estimate(bad_wrap)
+    assert rec_w.validity == ValidityStatus.INVALID
+    assert "wrap_discontinuous" in rec_w.reasons
+
+    # OOD rest state -> DEGRADED, falls back to level-only baseline (never silent extrapolation!)
+    ood_obs = RunObservation(
+        run_id="ood-1",
+        target_duration_s=10.0,
+        target_pkg_w=55.0,
+        during_rest=RestFeatures(wake_s=500.0, cpu_frac=9.0),
+        pre=BackgroundSlice(pkg_w=40.0, duration_s=5.0, rest=RestFeatures(wake_s=100.0, cpu_frac=0.1)),
+        high_switch_rate=True,
+    )
+    rec_o = est.estimate(ood_obs)
+    assert rec_o.validity == ValidityStatus.DEGRADED
+    assert "out_of_calibrated_range" in rec_o.reasons
+    assert "high_switch_rate" in rec_o.reasons
+    assert rec_o.drift_adjusted.baseline_w == rec_o.level.baseline_w
+    assert rec_o.drift_adjusted.uncertainty_w > rec_o.level.uncertainty_w
+
+
+def test_counter_delta_wrap_safe_and_discontinuous():
+    from pywattch._messages import RawSample, SourceDescriptor
+    from pywattch.impact.runner import counter_delta
+
+    desc = SourceDescriptor(
+        local_source_id=1,
+        source_uid="linux-rapl://n/cpu/package/0/energy",
+        node_id="n",
+        backend="linux-rapl",
+        kind="CPU_PACKAGE_ENERGY",
+        unit="MICROJOULE",
+        temporality="CUMULATIVE",
+        evidence_class="RAW_HARDWARE_COUNTER",
+        source_path="cpu/package/0/energy",
+        clock_domain="monotonic",
+        sampling_mode="POLLING",
+        max_value=1_000_000.0,
+    )
+    s0 = RawSample(1, 0, 0, 900_000.0, wrap_count=2, wrap_discontinuous=False)
+    s1 = RawSample(1, 1, 1_000_000_000, 200_000.0, wrap_count=4, wrap_discontinuous=False)
+    delta, disc = counter_delta(s0, s1, desc)
+    assert not disc
+    assert abs(delta - 1_300_000.0) < 1e-6
+
+    s2 = RawSample(1, 2, 2_000_000_000, 300_000.0, wrap_count=4, wrap_discontinuous=True)
+    _, disc2 = counter_delta(s1, s2, desc)
+    assert disc2
+
+
+def test_impact_runner_and_cli_end_to_end(tmp_path, capsys):
+    import json
+    import sys
+    import time
+
+    from conftest import FakeDaemon
+    from pywattch.impact import ImpactRunner
+    from pywattch.impact import cli as impact_cli
+
+    descriptors = [
+        {
+            "local_source_id": 1,
+            "source_uid": "fake://n/cpu/package/0/energy",
+            "node_id": "fake-node",
+            "backend": "fake",
+            "kind": "CPU_PACKAGE_ENERGY",
+            "unit": "MICROJOULE",
+            "temporality": "CUMULATIVE",
+            "evidence_class": "RAW_HARDWARE_COUNTER",
+            "source_path": "cpu/package/0/energy",
+            "clock_domain": "monotonic",
+            "sampling_mode": "POLLING",
+            "max_value": 1e12,
+            "labels": {},
+        },
+        {
+            "local_source_id": 2,
+            "source_uid": "fake://n/scheduler/schedstat/cpu_time_ns",
+            "node_id": "fake-node",
+            "backend": "fake",
+            "kind": "OTHER",
+            "unit": "NANOSECOND",
+            "temporality": "CUMULATIVE",
+            "evidence_class": "OS_TELEMETRY",
+            "source_path": "scheduler/schedstat/cpu_time_ns",
+            "clock_domain": "monotonic",
+            "sampling_mode": "POLLING",
+            "labels": {},
+        },
+    ]
+    dynamic_descriptors = [
+        {
+            "local_source_id": 10,
+            "source_uid": "fake://n/cgroup/cpu/usage_ns",
+            "node_id": "fake-node",
+            "backend": "linux-cgroup",
+            "kind": "OTHER",
+            "unit": "NANOSECOND",
+            "temporality": "CUMULATIVE",
+            "evidence_class": "OS_TELEMETRY",
+            "source_path": "cgroup/cpu/usage_ns",
+            "clock_domain": "monotonic",
+            "sampling_mode": "POLLING",
+            "labels": {},
+        },
+        {
+            "local_source_id": 11,
+            "source_uid": "fake://n/cgroup/scheduler/voluntary_switches",
+            "node_id": "fake-node",
+            "backend": "linux-cgroup",
+            "kind": "CONTEXT_SWITCH_COUNTER",
+            "unit": "COUNTER",
+            "temporality": "CUMULATIVE",
+            "evidence_class": "OS_TELEMETRY",
+            "source_path": "cgroup/scheduler/voluntary_switches",
+            "clock_domain": "monotonic",
+            "sampling_mode": "POLLING",
+            "labels": {},
+        },
+        {
+            "local_source_id": 12,
+            "source_uid": "fake://n/system/scheduler/voluntary_switches",
+            "node_id": "fake-node",
+            "backend": "linux-cgroup",
+            "kind": "CONTEXT_SWITCH_COUNTER",
+            "unit": "COUNTER",
+            "temporality": "CUMULATIVE",
+            "evidence_class": "OS_TELEMETRY",
+            "source_path": "system/scheduler/voluntary_switches",
+            "clock_domain": "monotonic",
+            "sampling_mode": "POLLING",
+            "labels": {},
+        },
+        {
+            "local_source_id": 13,
+            "source_uid": "fake://n/cgroup/scheduler/high_switch_rate",
+            "node_id": "fake-node",
+            "backend": "linux-cgroup",
+            "kind": "OTHER",
+            "unit": "COUNTER",
+            "temporality": "GAUGE",
+            "evidence_class": "OS_TELEMETRY",
+            "source_path": "cgroup/scheduler/high_switch_rate",
+            "clock_domain": "monotonic",
+            "sampling_mode": "POLLING",
+            "labels": {},
+        },
+    ]
+
+    # Constant 10 W background + 4 W target during window (monotonically integrated over real time).
+    t0 = time.monotonic()
+    state = {"e_uj": 0.0, "last_t": t0, "phase": 0}
+
+    def value_fn(tick: int):
+        now = time.monotonic()
+        dt = max(0.0, now - state["last_t"])
+        # tick 0=start, 1=PRE_WINDOW_START, 2=TARGET_SPAWN, 3=TARGET_EXIT, 4=RECOVERY_END
+        power_w = 14.0 if tick == 3 else 10.0
+        state["e_uj"] += power_w * dt * 1e6
+        state["last_t"] = now
+        elapsed_ns = int((now - t0) * 1e9)
+        cg_ns = int(0.5 * elapsed_ns) if tick >= 3 else 0
+        cg_sw = 500 if tick >= 3 else 0
+        sys_sw = int(100 * (now - t0)) + cg_sw
+        return [
+            (1, {"type": "f64", "value": state["e_uj"]}),
+            (2, {"type": "i64", "value": int(0.2 * elapsed_ns) + cg_ns}),
+            (10, {"type": "i64", "value": cg_ns}),
+            (11, {"type": "i64", "value": cg_sw}),
+            (12, {"type": "i64", "value": sys_sw}),
+            (13, {"type": "i64", "value": 0}),
+        ]
+
+    model_path = tmp_path / "model.json"
+    LocalKnnBackgroundModel(k=5).fit(_calibration_bank()).save(model_path)
+
+    daemon = FakeDaemon(descriptors=descriptors, value_fn=value_fn)
+    daemon.dynamic_descriptors = dynamic_descriptors
+    try:
+        runner = ImpactRunner(
+            socket_path=daemon.socket_path,
+            estimator=ImpactEstimator(model=LocalKnnBackgroundModel.load(model_path)),
+        )
+        res = runner.run_command(
+            [sys.executable, "-c", "import time; time.sleep(0.15)"],
+            pre_s=0.10,
+            post_s=0.10,
+            cgroup_path="/wattch-test/leaf",
+            guard_check_s=None,
+        )
+        assert res.exit_code == 0
+        assert res.record.validity == ValidityStatus.VALID
+        assert abs(res.record.level.impact_w - 4.0) < 0.5
+        assert abs(res.record.drift_adjusted.impact_w - 4.0) < 0.8
+        assert res.record.target_counters["tgt_wake_s"] > 0.0
+
+        # Also exercise CLI entrypoint JSON output.
+        out_json = tmp_path / "record.json"
+        rc = impact_cli.main(
+            [
+                "--socket",
+                daemon.socket_path,
+                "run",
+                "--model",
+                str(model_path),
+                "--pre-s",
+                "0.08",
+                "--post-s",
+                "0.08",
+                "--cgroup-path",
+                "/wattch-test/leaf",
+                "--guard-check-s",
+                "0",
+                "--output",
+                str(out_json),
+                "--",
+                sys.executable,
+                "-c",
+                "import time; time.sleep(0.08)",
+            ]
+        )
+        assert rc == 0
+        parsed = json.loads(capsys.readouterr().out)
+        assert parsed["validity"] == "VALID"
+        assert parsed["exit_code"] == 0
+        assert out_json.is_file()
+    finally:
+        daemon.close()
+
+
+def test_huber_irls_resists_calibration_spike_and_explained_drift_stays_valid():
+    pts = _calibration_bank()
+    # Inject a corrupted +25 W transient desktop spike near (100 Hz, 0.15)
+    pts.append(CalibrationPoint(wake_s=110.0, cpu_frac=0.14, pkg_w=35.0, label="spike"))
+    model = LocalKnnBackgroundModel(k=6).fit(pts)
+    truth = _synthetic_host_curve(100.0, 0.15)
+    pred = model.predict(RestFeatures(wake_s=100.0, cpu_frac=0.15))
+    assert abs(pred.predicted_w - truth) < 1.2
+
+    # Explained background shift with intact pre/post anchor should stay VALID (no false divergence)
+    est = ImpactEstimator(model=model, anchor_gap_tol_w=0.8, divergence_tol_w=0.75)
+    bg_pre = RestFeatures(wake_s=50.0, cpu_frac=0.05)
+    bg_during = RestFeatures(wake_s=1000.0, cpu_frac=0.35)
+    obs = RunObservation(
+        run_id="explained-drift",
+        target_duration_s=5.0,
+        target_pkg_w=_synthetic_host_curve(1000.0, 0.35) + 2.0,
+        during_rest=bg_during,
+        pre=BackgroundSlice(pkg_w=_synthetic_host_curve(50.0, 0.05), duration_s=3.0, rest=bg_pre),
+        post=BackgroundSlice(pkg_w=_synthetic_host_curve(50.0, 0.05), duration_s=3.0, rest=bg_pre),
+    )
+    rec = est.estimate(obs)
+    assert rec.validity == ValidityStatus.VALID
+    assert "level_drift_divergence" not in rec.reasons
+    assert abs(rec.drift_adjusted.impact_w - 2.0) < 1.0
+
+
+def test_interval_average_overlap_integration():
+    from pywattch._messages import RawSample, RawSampleBatch, SourceDescriptor
+    from pywattch.impact.runner import SourceMap, extract_interval_slice_metrics
+
+    cpu = SourceDescriptor(
+        local_source_id=1,
+        source_uid="apple-powermetrics://local/cpu/package/0/power",
+        node_id="local",
+        backend="apple-powermetrics",
+        kind="CPU_POWER",
+        unit="MILLIWATT",
+        temporality="INTERVAL_AVERAGE",
+        evidence_class="TOOL_DERIVED_ESTIMATE",
+        source_path="cpu/package/0/power",
+        clock_domain="monotonic",
+        sampling_mode="POLLING",
+        nominal_period_ns=500_000_000,
+    )
+    gpu = SourceDescriptor(
+        local_source_id=2,
+        source_uid="apple-powermetrics://local/gpu/0/power",
+        node_id="local",
+        backend="apple-powermetrics",
+        kind="GPU_POWER",
+        unit="MILLIWATT",
+        temporality="INTERVAL_AVERAGE",
+        evidence_class="TOOL_DERIVED_ESTIMATE",
+        source_path="gpu/0/power",
+        clock_domain="monotonic",
+        sampling_mode="POLLING",
+        nominal_period_ns=500_000_000,
+    )
+    el = SourceDescriptor(
+        local_source_id=3,
+        source_uid="apple-powermetrics://local/collector/powermetrics/frame/elapsed_ns",
+        node_id="local",
+        backend="apple-powermetrics",
+        kind="SAMPLE_INTERVAL_DURATION",
+        unit="NANOSECOND",
+        temporality="DELTA",
+        evidence_class="OS_TELEMETRY",
+        source_path="collector/powermetrics/frame/elapsed_ns",
+        clock_domain="monotonic",
+        sampling_mode="POLLING",
+    )
+    smap = SourceMap.from_sources([cpu, gpu, el])
+    assert smap.is_interval_power
+
+    # Two 500 ms frames: [0.5s, 1.0s] at 6000 mW, [1.0s, 1.5s] at 10000 mW -> overlap [0.75s, 1.25s] = 8.0 W
+    b1 = RawSampleBatch(
+        "r", "local", 1,
+        (RawSample(1, 0, 1_000_000_000, 6000.0), RawSample(2, 0, 1_000_000_000, 500.0), RawSample(3, 0, 1_000_000_000, 500_000_000)),
+    )
+    b2 = RawSampleBatch(
+        "r", "local", 2,
+        (RawSample(1, 1, 1_500_000_000, 10000.0), RawSample(2, 1, 1_500_000_000, 1500.0), RawSample(3, 1, 1_500_000_000, 500_000_000)),
+    )
+    sl = extract_interval_slice_metrics(
+        [b1, b2], 750_000_000, 1_250_000_000, smap, os0=None, os1=None, subtract_target=False
+    )
+    assert abs(sl.pkg_w - 8.0) < 1e-6
+    assert sl.gpu_w is not None and abs(sl.gpu_w - 1.0) < 1e-6

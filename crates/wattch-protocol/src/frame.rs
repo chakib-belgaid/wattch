@@ -4,7 +4,7 @@ use thiserror::Error;
 pub const MAGIC: [u8; 4] = *b"WCH0";
 pub const FRAME_HEADER_LEN: usize = 16;
 pub const WIRE_VERSION_MAJOR: u16 = 0;
-pub const WIRE_VERSION_MINOR: u16 = 3;
+pub const WIRE_VERSION_MINOR: u16 = 4;
 pub const MIN_READABLE_WIRE_VERSION_MINOR: u16 = 1;
 
 /// Reserved flag bit: payload is protobuf instead of JSON. Not used in v0.1
@@ -241,8 +241,8 @@ mod tests {
     }
 
     #[test]
-    fn reads_v0_1_and_v0_2_frame_headers() {
-        for minor in [1u16, 2u16] {
+    fn reads_v0_1_through_v0_3_frame_headers() {
+        for minor in [1u16, 2u16, 3u16] {
             let mut frame = encode_frame(FrameKind::RawSampleBatch, 0, b"legacy").unwrap();
             frame[6..8].copy_from_slice(&minor.to_le_bytes());
 
@@ -255,7 +255,7 @@ mod tests {
 
     #[test]
     fn rejects_wire_versions_outside_supported_range() {
-        for (major, minor) in [(0u16, 0u16), (0, 4), (1, 3)] {
+        for (major, minor) in [(0u16, 0u16), (0, 5), (1, 4)] {
             let mut frame = encode_frame(FrameKind::HelloRequest, 0, b"").unwrap();
             frame[4..6].copy_from_slice(&major.to_le_bytes());
             frame[6..8].copy_from_slice(&minor.to_le_bytes());
