@@ -722,7 +722,7 @@ def test_model_digest_covers_ood_parameters_and_algorithm(monkeypatch):
     assert LocalKnnBackgroundModel(k=5).fit(pts).model_digest != base.model_digest
 
 
-def test_calibration_workers_release_inherited_cpu_pinning(monkeypatch):
+def test_calibration_workers_release_inherited_cpu_pinning(monkeypatch, tmp_path):
     # A caller pinned to one CPU (as wattch-lab experiments are) must not stack every
     # calibration worker on that CPU.
     import os
@@ -730,9 +730,228 @@ def test_calibration_workers_release_inherited_cpu_pinning(monkeypatch):
     from pywattch.impact import runner as runner_mod
 
     calls: list[tuple[int, set[int]]] = []
+    monkeypatch.setattr(runner_mod, "_ONLINE_CPUS_PATH", tmp_path / "missing-online")
     monkeypatch.setattr(os, "cpu_count", lambda: 4)
     monkeypatch.setattr(
         os, "sched_setaffinity", lambda pid, cpus: calls.append((pid, set(cpus))), raising=False
     )
     runner_mod._release_cpu_pinning()
     assert calls == [(0, {0, 1, 2, 3})]
+
+    # Non-contiguous online CPU sets (e.g. SMT disabled or cpuset) must be parsed accurately.
+    online_file = tmp_path / "online"
+    online_file.write_text("0-1,4,6-7\n", encoding="utf-8")
+    monkeypatch.setattr(runner_mod, "_ONLINE_CPUS_PATH", online_file)
+    runner_mod._release_cpu_pinning()
+    assert calls[-1] == (0, {0, 1, 4, 6, 7})
+
+
+def test_predict_rejects_missing_required_feature_and_estimator_degrades():
+    model = LocalKnnBackgroundModel(k=5).fit(_calibration_bank())
+    assert model.use_cpu_frac is True
+    with pytest.raises(ValueError, match="cpu_frac"):
+        model.predict(RestFeatures(wake_s=100.0, cpu_frac=None))
+
+    est = ImpactEstimator(model=model)
+    bg_w = _synthetic_host_curve(100.0, 0.10)
+    obs = RunObservation(
+        run_id="missing-cpu-frac",
+        target_duration_s=5.0,
+        target_pkg_w=bg_w + 3.0,
+        during_rest=RestFeatures(wake_s=100.0, cpu_frac=None),
+        pre=BackgroundSlice(pkg_w=bg_w, duration_s=3.0, rest=RestFeatures(wake_s=100.0, cpu_frac=0.10)),
+        post=BackgroundSlice(pkg_w=bg_w, duration_s=3.0, rest=RestFeatures(wake_s=100.0, cpu_frac=0.10)),
+    )
+    rec = est.estimate(obs)
+    assert rec.validity == ValidityStatus.DEGRADED
+    assert "missing_model_features" in rec.reasons
+    assert rec.drift_adjusted.baseline_w == rec.level.baseline_w
+
+
+def test_unisolated_without_anchor_is_invalid():
+    model = LocalKnnBackgroundModel(k=5).fit(_calibration_bank())
+    est = ImpactEstimator(model=model)
+    obs = RunObservation(
+        run_id="unisolated-unanchored",
+        target_duration_s=5.0,
+        target_pkg_w=_synthetic_host_curve(300.0, 0.35),
+        during_rest=RestFeatures(wake_s=300.0, cpu_frac=0.35),
+        pre=None,
+        post=None,
+        target_isolated=False,
+    )
+    rec = est.estimate(obs)
+    assert rec.validity == ValidityStatus.INVALID
+    assert "target_not_isolated" in rec.reasons
+    assert "no_baseline_available" in rec.reasons
+    assert rec.drift_adjusted.impact_w is None
+
+
+def test_single_sided_anchor_divergence_is_degraded():
+    model = LocalKnnBackgroundModel(k=5).fit(_calibration_bank())
+    est = ImpactEstimator(model=model, anchor_gap_tol_w=0.8, divergence_tol_w=0.75)
+    bg_pre = RestFeatures(wake_s=50.0, cpu_frac=0.05)
+    bg_during = RestFeatures(wake_s=1000.0, cpu_frac=0.35)
+    obs = RunObservation(
+        run_id="single-sided-drift",
+        target_duration_s=5.0,
+        target_pkg_w=_synthetic_host_curve(1000.0, 0.35) + 2.0,
+        during_rest=bg_during,
+        pre=BackgroundSlice(pkg_w=_synthetic_host_curve(50.0, 0.05), duration_s=3.0, rest=bg_pre),
+        post=None,
+    )
+    rec = est.estimate(obs)
+    assert "level_drift_divergence" in rec.reasons
+    assert rec.validity == ValidityStatus.DEGRADED
+
+
+def test_proc_mode_switch_counters_mark_target_not_isolated():
+    from pywattch._messages import RawSample, RawSampleBatch, SourceDescriptor
+    from pywattch.impact.runner import SourceMap, extract_slice_metrics
+
+    pkg = _cumulative_desc(1, "cpu/package/0/energy", "MICROJOULE", "CPU_PACKAGE_ENERGY")
+    sched = _cumulative_desc(2, "scheduler/schedstat/cpu_time_ns", "NANOSECOND")
+    sys_sw = SourceDescriptor(
+        local_source_id=3,
+        source_uid="linux-cgroup://n/system/scheduler/voluntary_switches",
+        node_id="n",
+        backend="linux-cgroup",
+        kind="CONTEXT_SWITCH_COUNTER",
+        unit="COUNTER",
+        temporality="CUMULATIVE",
+        evidence_class="OS_TELEMETRY",
+        source_path="system/scheduler/voluntary_switches",
+        clock_domain="monotonic",
+        sampling_mode="POLLING",
+        labels={"scope": "system", "switch_mode": "proc"},
+    )
+    cg_cpu = _cumulative_desc(10, "cgroup/cpu/usage_ns", "NANOSECOND")
+    cg_sw = _cumulative_desc(11, "cgroup/scheduler/voluntary_switches")
+    smap = SourceMap.from_sources([pkg, sched, sys_sw, cg_cpu, cg_sw], n_cpus=4)
+
+    b0 = RawSampleBatch(
+        "r",
+        "n",
+        0,
+        (
+            RawSample(1, 0, 0, 0.0),
+            RawSample(2, 0, 0, 0),
+            RawSample(3, 0, 0, 0),
+            RawSample(10, 0, 0, 0),
+            RawSample(11, 0, 0, 0),
+        ),
+    )
+    b1 = RawSampleBatch(
+        "r",
+        "n",
+        1,
+        (
+            RawSample(1, 1, 1_000_000_000, 10e6),
+            RawSample(2, 1, 1_000_000_000, 400_000_000),
+            RawSample(3, 1, 1_000_000_000, 1000),
+            RawSample(10, 1, 1_000_000_000, 200_000_000),
+            RawSample(11, 1, 1_000_000_000, 400),
+        ),
+    )
+    sl = extract_slice_metrics(b0, b1, smap, subtract_target=True)
+    assert sl.target_subtracted is False
+
+
+def test_cli_summarize_arm_excludes_invalid_and_failed_exits():
+    from pywattch.impact import cli as impact_cli
+
+    model = LocalKnnBackgroundModel(k=5).fit(_calibration_bank())
+    est = ImpactEstimator(model=model)
+    bg = RestFeatures(wake_s=100.0, cpu_frac=0.10)
+    bg_w = _synthetic_host_curve(100.0, 0.10)
+    good = est.estimate(
+        RunObservation(
+            run_id="good",
+            target_duration_s=5.0,
+            target_pkg_w=bg_w + 4.0,
+            during_rest=bg,
+            pre=BackgroundSlice(pkg_w=bg_w, duration_s=3.0, rest=bg),
+            post=BackgroundSlice(pkg_w=bg_w, duration_s=3.0, rest=bg),
+        )
+    )
+    invalid = est.estimate(
+        RunObservation(
+            run_id="bad-wrap",
+            target_duration_s=5.0,
+            target_pkg_w=bg_w + 50.0,
+            during_rest=bg,
+            pre=BackgroundSlice(pkg_w=bg_w, duration_s=3.0, rest=bg),
+            post=BackgroundSlice(pkg_w=bg_w, duration_s=3.0, rest=bg),
+            wrap_discontinuous=True,
+        )
+    )
+    crashed = est.estimate(
+        RunObservation(
+            run_id="crashed",
+            target_duration_s=5.0,
+            target_pkg_w=bg_w + 99.0,
+            during_rest=bg,
+            pre=BackgroundSlice(pkg_w=bg_w, duration_s=3.0, rest=bg),
+            post=BackgroundSlice(pkg_w=bg_w, duration_s=3.0, rest=bg),
+        )
+    )
+    summary = impact_cli._summarize_arm([(good, 0), (invalid, 0), (crashed, 1)])
+    assert summary["count"] == 3
+    assert summary["usable_count"] == 1
+    assert summary["invalid_count"] == 1
+    assert summary["failed_exit_count"] == 1
+    assert abs(summary["impact_w"] - 4.0) < 1e-3
+
+
+def test_light_regime_isolated_from_multicore_turbo_cliff():
+    # Mirrors real unpinned Rocket Lake calibration where multi-core 100%-duty Turbo
+    # points (cpu4-d100 = 97.5 W) and low-duty multi-core points (cpu8-d50 = 25.7 W)
+    # coexist at high cpu_frac alongside quiet 3.4 W idle and 9.8 W wake-up regimes.
+    pts = [
+        CalibrationPoint(59.2, 3.46, 0.0006, label="idle-1"),
+        CalibrationPoint(61.2, 3.42, 0.0006, label="idle-2"),
+        CalibrationPoint(69.1, 3.44, 0.0007, label="wake-10"),
+        CalibrationPoint(109.1, 3.54, 0.0008, label="wake-50"),
+        CalibrationPoint(256.1, 4.18, 0.0019, label="wake-200"),
+        CalibrationPoint(601.6, 9.33, 0.0037, label="wake-600"),
+        CalibrationPoint(1423.0, 9.80, 0.0018, label="wake-1500"),
+        CalibrationPoint(2769.1, 9.78, 0.0038, label="wake-3000"),
+        CalibrationPoint(100.6, 4.00, 0.0040, label="cpu1-d05-w50"),
+        CalibrationPoint(157.2, 4.91, 0.0104, label="cpu1-d15-w100"),
+        CalibrationPoint(157.4, 5.97, 0.0196, label="cpu1-d30-w100"),
+        CalibrationPoint(198.1, 7.32, 0.0318, label="cpu1-d50-w100"),
+        CalibrationPoint(991.2, 12.01, 0.0308, label="cpu1-d50-w1000"),
+        CalibrationPoint(56.4, 42.42, 0.0578, label="cpu1-d100"),
+        CalibrationPoint(431.3, 7.60, 0.0335, label="cpu2-d25-w200"),
+        CalibrationPoint(452.4, 37.29, 0.0624, label="cpu2-d50-w200"),
+        CalibrationPoint(56.9, 66.28, 0.1221, label="cpu2-d100"),
+        CalibrationPoint(823.3, 9.27, 0.0657, label="cpu4-d25-w200"),
+        CalibrationPoint(850.5, 54.31, 0.1246, label="cpu4-d50-w200"),
+        CalibrationPoint(68.4, 97.53, 0.2510, label="cpu4-d100"),
+        CalibrationPoint(876.8, 25.74, 0.2500, label="cpu8-d50-w100"),
+        CalibrationPoint(61.2, 3.42, 0.0006, label="idle-3"),
+    ]
+    model = LocalKnnBackgroundModel().fit(pts)
+
+    # Light idle state must not be biased or uncertainty-inflated by 42-97 W Turbo points.
+    idle_pred = model.predict(RestFeatures(wake_s=60.0, cpu_frac=0.0006))
+    assert abs(idle_pred.predicted_w - 3.44) < 0.25
+    assert idle_pred.local_std_w < 0.50
+
+    # Extreme 1M/s pipe workload must be flagged OOD rather than absorbed by an inflated threshold.
+    pipe_pred = model.predict(RestFeatures(wake_s=1_000_000.0, cpu_frac=0.0002))
+    assert not pipe_pred.in_range
+
+    # Step-up background shift (idle -> sqlite1k -> sqlite1k) must resolve cleanly as VALID.
+    est = ImpactEstimator(model=model)
+    obs = RunObservation(
+        run_id="step-up-stay",
+        target_duration_s=12.0,
+        target_pkg_w=9.52,
+        during_rest=RestFeatures(wake_s=1128.0, cpu_frac=0.0056),
+        pre=BackgroundSlice(pkg_w=3.25, duration_s=4.0, rest=RestFeatures(wake_s=60.0, cpu_frac=0.0006)),
+        post=BackgroundSlice(pkg_w=9.36, duration_s=4.0, rest=RestFeatures(wake_s=1128.0, cpu_frac=0.0056)),
+    )
+    rec = est.estimate(obs)
+    assert rec.validity == ValidityStatus.VALID
+    assert abs(rec.drift_adjusted.impact_w - 0.10) < 0.40

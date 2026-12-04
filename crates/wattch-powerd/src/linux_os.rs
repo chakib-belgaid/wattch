@@ -390,7 +390,14 @@ impl LinuxOsBackend {
         let Ok(raw) = fs::read_to_string(path) else {
             return;
         };
-        if parse_schedstat_cpu_time_ns(&raw).is_none() {
+        let Some(total_ns) = parse_schedstat_cpu_time_ns(&raw) else {
+            return;
+        };
+        if total_ns == 0 {
+            warn!(
+                path = %path.display(),
+                "proc schedstat rq_cpu_time is 0 across all CPUs; omitting scheduler/schedstat/cpu_time_ns"
+            );
             return;
         }
         let mut labels = BTreeMap::new();
@@ -816,6 +823,35 @@ mod tests {
             .find(|s| s.source_path == "cpu/0/cstate/2/usage")
             .unwrap();
         assert!(readings.contains(&(usage.local_source_id, RawValue::I64(77))));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn omits_all_zero_schedstat_counter() {
+        let root = temp_root();
+        let proc_stat = root.join("stat");
+        fs::write(&proc_stat, "ctxt 1234\n").unwrap();
+        let schedstat = root.join("schedstat");
+        fs::write(
+            &schedstat,
+            "version 15\ntimestamp 12345\ncpu0 0 0 0 0 0 0 0 0 0\ncpu1 0 0 0 0 0 0 0 0 0\n",
+        )
+        .unwrap();
+        let backend = LinuxOsBackend::new(
+            LinuxOsPaths {
+                proc_stat,
+                proc_schedstat: schedstat,
+                cpu_root: root.join("missing-cpu"),
+                thermal_root: root.join("missing-thermal"),
+                wakeup_root: root.join("missing-wakeup-sources"),
+            },
+            "node-0",
+        )
+        .unwrap();
+        assert!(backend
+            .descriptors()
+            .iter()
+            .all(|s| s.source_path != "scheduler/schedstat/cpu_time_ns"));
         fs::remove_dir_all(root).unwrap();
     }
 }

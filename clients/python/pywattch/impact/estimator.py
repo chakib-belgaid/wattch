@@ -38,6 +38,21 @@ class ImpactEstimator:
         self.repeat_noise_floor_w = float(repeat_noise_floor_w)
         self.divergence_sigma = float(divergence_sigma)
 
+    def _has_required_features(self, obs: RunObservation) -> bool:
+        if self.model is None:
+            return False
+        rests = [obs.during_rest]
+        if obs.pre is not None:
+            rests.append(obs.pre.rest)
+        if obs.post is not None:
+            rests.append(obs.post.rest)
+        for rest in rests:
+            if self.model.use_cpu_frac and rest.cpu_frac is None:
+                return False
+            if self.model.use_active_cpus and rest.active_cpus is None:
+                return False
+        return True
+
     def estimate(self, obs: RunObservation) -> ImpactRecord:
         reasons: list[str] = []
         invalid = False
@@ -99,6 +114,11 @@ class ImpactEstimator:
         if self.model is None or not self.model.is_fitted:
             reasons.append("model_uncalibrated")
             drift_pair = level_pair
+        elif not self._has_required_features(obs):
+            reasons.append("missing_model_features")
+            if not obs.target_isolated:
+                reasons.append("target_not_isolated")
+            drift_pair = level_pair
         else:
             pred_during = self.model.predict(obs.during_rest)
             ood_distance = pred_during.nearest_dist
@@ -145,7 +165,7 @@ class ImpactEstimator:
                     fb_imp_w = obs.target_pkg_w - level_base_w
                     fb_unc_w = math.hypot(
                         level_pair.uncertainty_w or self.repeat_noise_floor_w,
-                        pred_during.local_std_w,
+                        model_unc_w,
                     )
                     drift_pair = EstimatePair(
                         baseline_w=level_base_w,
@@ -153,6 +173,10 @@ class ImpactEstimator:
                         impact_j=fb_imp_w * obs.target_duration_s,
                         uncertainty_w=fb_unc_w,
                     )
+                elif not obs.target_isolated:
+                    # Without an anchor AND without target isolation, there is no valid baseline:
+                    # predicting on contaminated `during_rest` would explain the target away.
+                    drift_pair = EstimatePair(None, None, None, None)
                 else:
                     # No anchor available: still surface model output with OOD flag & wide uncertainty
                     base_w = pred_during.predicted_w
@@ -161,7 +185,7 @@ class ImpactEstimator:
                         baseline_w=base_w,
                         impact_w=imp_w,
                         impact_j=imp_w * obs.target_duration_s,
-                        uncertainty_w=2.0 * pred_during.local_std_w,
+                        uncertainty_w=2.0 * model_unc_w,
                     )
             else:
                 drift_base_w = max(0.0, pred_during.predicted_w + (anchor_w or 0.0))
@@ -169,9 +193,12 @@ class ImpactEstimator:
                 # When anchored on pre/post, error scales with drift + anchor gap rather than full level error
                 gap_term = 0.5 * model_anchor_gap_w if model_anchor_gap_w is not None else 0.0
                 model_term = (
-                    pred_during.local_std_w
+                    model_unc_w
                     if (obs.pre is None and obs.post is None)
-                    else min(pred_during.local_std_w, abs(drift_base_w - (level_base_w or drift_base_w)) + self.repeat_noise_floor_w)
+                    else min(
+                        model_unc_w,
+                        abs(drift_base_w - (level_base_w or drift_base_w)) + self.repeat_noise_floor_w,
+                    )
                 )
                 drift_unc_w = math.hypot(self.repeat_noise_floor_w, math.hypot(gap_term, model_term))
                 drift_pair = EstimatePair(
@@ -187,12 +214,12 @@ class ImpactEstimator:
             and abs(drift_pair.impact_w - level_pair.impact_w) > self.divergence_tol_w
         ):
             div_w = abs(drift_pair.impact_w - level_pair.impact_w)
-            # With an intact anchor the divergence *is* the model's predicted rest-of-system
-            # shift, so "the model explains it" is true by construction and proves nothing.
-            # Only keep the record VALID when that shift clearly exceeds the model's own local
-            # uncertainty at the states involved (during window and anchors).
+            # With an intact two-sided anchor the divergence *is* the model's predicted
+            # rest-of-system shift, so "the model explains it" is true by construction and
+            # proves nothing. Only keep the record VALID when we have a verified two-sided
+            # anchor AND the shift clearly exceeds the model's own local uncertainty.
             anchor_ok = (
-                model_anchor_gap_w is None or model_anchor_gap_w <= eff_anchor_tol_w
+                model_anchor_gap_w is not None and model_anchor_gap_w <= eff_anchor_tol_w
             )
             resolved = div_w >= self.divergence_sigma * model_unc_w
             if not (in_range and anchor_ok and resolved):

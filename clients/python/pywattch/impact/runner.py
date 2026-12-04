@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import ctypes
 import math
-import multiprocessing
 import os
 import resource
 import select
@@ -312,6 +311,10 @@ def extract_slice_metrics(
 
     # Same-kind voluntary switch rate (perf_filtered pair or /proc fallback).
     sys_sw_desc = smap.sys_vol_switches or smap.sys_ctxt_switches
+    comparable_sw = (
+        smap.sys_vol_switches is not None
+        and smap.sys_vol_switches.labels.get("switch_mode") != "proc"
+    )
     sys_wake_s = 0.0
     tgt_wake_s = 0.0
     tgt_wake_seen = False
@@ -335,7 +338,8 @@ def extract_slice_metrics(
         if csw0 is not None and csw1 is not None:
             d_cg, _ = counter_delta(csw0, csw1, smap.cgroup_vol_switches)
             tgt_wake_s = max(0.0, d_cg / dt_s)
-            tgt_wake_seen = True
+            if comparable_sw:
+                tgt_wake_seen = True
 
     rest_wake_s = max(0.0, sys_wake_s - tgt_wake_s) if subtract_target else sys_wake_s
     target_subtracted = (not subtract_target) or (tgt_cpu_frac is not None and tgt_wake_seen)
@@ -704,8 +708,16 @@ class ImpactRunner:
                         client.sources, package_source_path=self.package_source_path
                     )
 
+                    last_stamp_t = time.monotonic()
+                    min_stamp_gap_s = 0.015
+
                     def stamp(event_id: str, kind: str) -> RawSampleBatch:
+                        nonlocal last_stamp_t
+                        gap = time.monotonic() - last_stamp_t
+                        if gap < min_stamp_gap_s:
+                            time.sleep(min_stamp_gap_s - gap)
                         ev_ack = client.record_event(rid, event_id, kind)
+                        last_stamp_t = time.monotonic()
                         if ev_ack.event.read is not None:
                             bseq = ev_ack.event.read.batch_sequence_no
                             batch = batches.get(bseq)
@@ -721,9 +733,6 @@ class ImpactRunner:
                         raise RuntimeError(
                             f"daemon did not attach an EventRead to milestone {kind}"
                         )
-
-                    # Respect daemon min_interval_ms (default 10 ms) after opening batch 0.
-                    time.sleep(0.015)
 
                     pre_batch: RawSampleBatch | None = None
                     if pre_s > 0.0:
@@ -754,13 +763,27 @@ class ImpactRunner:
 
                     mid_batches: list[RawSampleBatch] = []
                     if guard_check_s is not None and guard_check_s > 0.0 and cg_wire_path is not None:
-                        try:
-                            proc.wait(timeout=guard_check_s)
-                        except subprocess.TimeoutExpired:
-                            # Single 250ms rate check trips the daemon's 100k/s perf guard early
-                            # if the target itself is a high-rate ping-pong workload.
-                            mid_batches.append(stamp("guard-check", "GUARD_CHECK"))
-                            proc.wait()
+                        wait_s = guard_check_s
+                        check_idx = 0
+                        hid = (
+                            smap.high_switch_rate.local_source_id
+                            if smap.high_switch_rate is not None
+                            else None
+                        )
+                        while True:
+                            try:
+                                proc.wait(timeout=wait_s)
+                                break
+                            except subprocess.TimeoutExpired:
+                                check_idx += 1
+                                mb = stamp(f"guard-check-{check_idx}", "GUARD_CHECK")
+                                mid_batches.append(mb)
+                                if hid is not None:
+                                    hs = _sample_by_id(mb).get(hid)
+                                    if hs is not None and hs.numeric_value >= 1.0:
+                                        proc.wait()
+                                        break
+                                wait_s = min(2.0, wait_s * 2.0)
                     else:
                         proc.wait()
 
@@ -889,19 +912,154 @@ class ImpactRunner:
             _cleanup_transient_cgroup(transient_cg)
 
 
-def _release_cpu_pinning() -> None:
-    """Let the calling process run on every CPU the host allows.
+def _parse_cpu_list(spec: str) -> set[int]:
+    """Parse a Linux sysfs CPU list such as '0-3,8,10-11' into a set of CPU ids."""
+    cpus: set[int] = set()
+    for part in spec.strip().split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if "-" in part:
+            lo_s, hi_s = part.split("-", 1)
+            lo, hi = int(lo_s), int(hi_s)
+            if hi >= lo:
+                cpus.update(range(lo, hi + 1))
+        else:
+            cpus.add(int(part))
+    return cpus
 
-    Calibration workers are forked and inherit the caller's affinity. A caller pinned to one
-    CPU would otherwise stack every worker of the multi-core ramp on that CPU, and the model
-    would be calibrated for a single core only.
+
+_ONLINE_CPUS_PATH = Path("/sys/devices/system/cpu/online")
+
+
+def _online_cpus(online_path: Path | None = None) -> set[int]:
+    path = _ONLINE_CPUS_PATH if online_path is None else online_path
+    try:
+        parsed = _parse_cpu_list(path.read_text(encoding="utf-8"))
+        if parsed:
+            return parsed
+    except (OSError, ValueError):
+        pass
+    return set(range(max(1, os.cpu_count() or 1)))
+
+
+def _release_cpu_pinning() -> None:
+    """Let the calling process run on every online CPU the host allows.
+
+    Calibration workers inherit the caller's affinity. A caller pinned to one CPU would
+    otherwise stack every worker of the multi-core ramp on that CPU, and the model would
+    be calibrated for a single core only.
     """
     if not hasattr(os, "sched_setaffinity"):
         return
     try:
-        os.sched_setaffinity(0, set(range(max(1, os.cpu_count() or 1))))
+        os.sched_setaffinity(0, _online_cpus())
     except OSError:
         pass
+
+
+_CAL_WORKER_SCRIPT = r"""
+import math, os, select, sys, time
+
+def _parse_cpu_list(spec):
+    cpus = set()
+    for part in spec.strip().split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if "-" in part:
+            lo, hi = (int(x) for x in part.split("-", 1))
+            if hi >= lo:
+                cpus.update(range(lo, hi + 1))
+        else:
+            cpus.add(int(part))
+    return cpus
+
+if hasattr(os, "sched_setaffinity"):
+    try:
+        try:
+            with open("/sys/devices/system/cpu/online", encoding="utf-8") as fh:
+                cpus = _parse_cpu_list(fh.read())
+        except (OSError, ValueError):
+            cpus = set()
+        if not cpus:
+            cpus = set(range(max(1, os.cpu_count() or 1)))
+        os.sched_setaffinity(0, cpus)
+    except OSError:
+        pass
+
+wake_hz = float(sys.argv[1])
+duty_frac = float(sys.argv[2])
+duration_s = float(sys.argv[3])
+end_t = time.monotonic() + duration_s
+if wake_hz <= 0.0 and duty_frac <= 0.0:
+    while time.monotonic() < end_t:
+        time.sleep(min(0.2, max(0.0, end_t - time.monotonic())))
+elif duty_frac >= 0.999:
+    x = 1.0001
+    while time.monotonic() < end_t:
+        for _ in range(10_000):
+            x = math.sin(x) + 1.5
+else:
+    period = 1.0 / max(1.0, wake_hz)
+    busy_s = period * max(0.0, min(0.99, duty_frac))
+    sleep_s = max(0.0, period - busy_s)
+    x = 1.0001
+    while True:
+        now = time.monotonic()
+        if now >= end_t:
+            break
+        if busy_s > 0.0:
+            busy_end = min(end_t, now + busy_s)
+            while time.monotonic() < busy_end:
+                for _ in range(250):
+                    x = (x * 1.000001) % 3.14159
+        rem = end_t - time.monotonic()
+        if rem <= 0.0:
+            break
+        if sleep_s > 0.0:
+            select.select([], [], [], min(sleep_s, rem))
+"""
+
+
+def _spawn_calibration_workers(
+    n_workers: int, wake_hz: float, duty_frac: float, duration_s: float
+) -> list[subprocess.Popen[bytes]]:
+    """Spawn calibration workers via posix_spawn (no fork() inside multithreaded client)."""
+    procs: list[subprocess.Popen[bytes]] = []
+    cmd = [
+        sys.executable,
+        "-B",
+        "-c",
+        _CAL_WORKER_SCRIPT,
+        f"{wake_hz:.6f}",
+        f"{duty_frac:.6f}",
+        f"{duration_s:.6f}",
+    ]
+    for _ in range(n_workers):
+        procs.append(
+            subprocess.Popen(
+                cmd,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                close_fds=True,
+            )
+        )
+    return procs
+
+
+def _stop_calibration_workers(workers: Sequence[subprocess.Popen[bytes]]) -> None:
+    for p in workers:
+        try:
+            p.wait(timeout=2.0)
+        except subprocess.TimeoutExpired:
+            p.terminate()
+            try:
+                p.wait(timeout=1.0)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                p.wait(timeout=1.0)
 
 
 def _calibration_worker(wake_hz: float, duty_frac: float, duration_s: float) -> None:
@@ -1010,7 +1168,6 @@ def calibrate_host(
         batch_order.append(batch.batch_sequence_no)
 
     points: list[CalibrationPoint] = []
-    ctx = multiprocessing.get_context("fork" if hasattr(os, "fork") else "spawn")
 
     try:
         with WattchClient(socket_path, client_name="wattch-impact-calibrate") as client:
@@ -1031,15 +1188,8 @@ def calibrate_host(
                 smap = static_smap
                 intervals: list[tuple[str, int, int, _DarwinOsSnap | None, _DarwinOsSnap | None]] = []
                 for idx, (label, n_workers, wake_hz, duty_frac) in enumerate(sched):
-                    workers: list[multiprocessing.Process] = []
                     total_w_s = settle_s + point_duration_s + 0.35
-                    for _ in range(n_workers):
-                        p = ctx.Process(
-                            target=_calibration_worker,
-                            args=(wake_hz, duty_frac, total_w_s),
-                        )
-                        p.start()
-                        workers.append(p)
+                    workers = _spawn_calibration_workers(n_workers, wake_hz, duty_frac, total_w_s)
                     try:
                         if settle_s > 0.0:
                             time.sleep(settle_s)
@@ -1049,11 +1199,7 @@ def calibrate_host(
                         os1 = _snapshot_darwin_os()
                         t1_ns = client.record_event(rid, f"cal-{idx}-end", "CAL_POINT_END").event.monotonic_ns
                     finally:
-                        for p in workers:
-                            p.join(timeout=2.0)
-                            if p.is_alive():
-                                p.terminate()
-                                p.join(timeout=1.0)
+                        _stop_calibration_workers(workers)
                     intervals.append((label, t0_ns, t1_ns, os0, os1))
 
                 time.sleep(tail_s)
@@ -1101,22 +1247,23 @@ def calibrate_host(
                     client.sources, package_source_path=package_source_path, n_cpus=n_cpus
                 )
 
+                last_stamp_t = time.monotonic()
+                min_stamp_gap_s = 0.015
+
                 def stamp(event_id: str, kind: str) -> RawSampleBatch:
+                    nonlocal last_stamp_t
+                    gap = time.monotonic() - last_stamp_t
+                    if gap < min_stamp_gap_s:
+                        time.sleep(min_stamp_gap_s - gap)
                     ev_ack = client.record_event(rid, event_id, kind)
+                    last_stamp_t = time.monotonic()
                     if ev_ack.event.read is None:
                         raise RuntimeError(f"missing EventRead on {kind}")
                     return batches[ev_ack.event.read.batch_sequence_no]
 
                 for idx, (label, n_workers, wake_hz, duty_frac) in enumerate(sched):
-                    workers = []
                     total_w_s = settle_s + point_duration_s + 0.35
-                    for _ in range(n_workers):
-                        p = ctx.Process(
-                            target=_calibration_worker,
-                            args=(wake_hz, duty_frac, total_w_s),
-                        )
-                        p.start()
-                        workers.append(p)
+                    workers = _spawn_calibration_workers(n_workers, wake_hz, duty_frac, total_w_s)
                     try:
                         if settle_s > 0.0:
                             time.sleep(settle_s)
@@ -1124,11 +1271,7 @@ def calibrate_host(
                         time.sleep(point_duration_s)
                         b1 = stamp(f"cal-{idx}-end", "CAL_POINT_END")
                     finally:
-                        for p in workers:
-                            p.join(timeout=2.0)
-                            if p.is_alive():
-                                p.terminate()
-                                p.join(timeout=1.0)
+                        _stop_calibration_workers(workers)
 
                     sl = extract_slice_metrics(b0, b1, smap, subtract_target=False)
                     if sl.wrap_discontinuous:

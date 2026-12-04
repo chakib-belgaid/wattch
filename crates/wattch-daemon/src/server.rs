@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, DirBuilder, Permissions};
 use std::io::{self, Read};
 use std::net::Shutdown;
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -259,7 +259,7 @@ where
     } = config;
     let (listener, socket_path, owns_socket_file) = match socket {
         SocketSource::Bind(path) => {
-            ensure_socket_parent_dir(&path)?;
+            let created_parent = ensure_socket_parent_dir(&path)?;
 
             if path.exists() {
                 // A previous daemon may have crashed without unlinking its
@@ -307,6 +307,24 @@ where
                     }
                 };
                 if let Some(gid) = target_gid {
+                    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+                        let should_align_parent = created_parent
+                            || fs::metadata(parent)
+                                .map(|m| m.uid() == 0 && (m.mode() & 0o777) == 0o750)
+                                .unwrap_or(false);
+                        if should_align_parent {
+                            if let Err(err) =
+                                std::os::unix::fs::chown(parent, None, Some(gid.as_raw()))
+                            {
+                                warn!(
+                                    path = %parent.display(),
+                                    gid = gid.as_raw(),
+                                    error = %err,
+                                    "failed to align socket parent directory group ownership"
+                                );
+                            }
+                        }
+                    }
                     if let Err(err) = std::os::unix::fs::chown(&path, None, Some(gid.as_raw())) {
                         warn!(
                             path = %path.display(),
@@ -482,13 +500,13 @@ fn validate_limits(limits: &ServerLimits) -> Result<(), ServerError> {
 /// should already exist, e.g. via systemd's `RuntimeDirectory=`), so we fail
 /// loudly instead of creating an unbounded ancestor chain with directory
 /// modes we didn't choose.
-fn ensure_socket_parent_dir(socket_path: &Path) -> Result<(), ServerError> {
+fn ensure_socket_parent_dir(socket_path: &Path) -> Result<bool, ServerError> {
     let parent = socket_path.parent().filter(|p| !p.as_os_str().is_empty());
     let Some(parent) = parent else {
-        return Ok(());
+        return Ok(false);
     };
     if parent.exists() {
-        return Ok(());
+        return Ok(false);
     }
 
     if let Some(grandparent) = parent.parent() {
@@ -506,10 +524,10 @@ fn ensure_socket_parent_dir(socket_path: &Path) -> Result<(), ServerError> {
     }
 
     match DirBuilder::new().mode(0o750).create(parent) {
-        Ok(()) => Ok(()),
+        Ok(()) => Ok(true),
         // Tolerates the TOCTOU race between the `exists()` check above and
         // this call (e.g. another daemon instance creating it concurrently).
-        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => Ok(false),
         Err(err) => Err(ServerError::Io(err)),
     }
 }

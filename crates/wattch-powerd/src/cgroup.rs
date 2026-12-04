@@ -113,7 +113,9 @@ impl CgroupTelemetryBackend {
         temporality: Temporality,
         mut labels: BTreeMap<String, String>,
     ) -> SourceDescriptor {
-        labels.insert("scope".to_string(), "cgroup".to_string());
+        labels
+            .entry("scope".to_string())
+            .or_insert_with(|| "cgroup".to_string());
         SourceDescriptor {
             local_source_id,
             source_uid: format!("linux-cgroup://{}/{path}", self.config.node_id),
@@ -148,9 +150,6 @@ impl SampleBackend for CgroupTelemetryBackend {
         let Some(raw_path) = cgroup_path else {
             return Ok(Vec::new());
         };
-        if self.config.switch_mode == CgroupSwitchMode::Off {
-            return Err("per-cgroup telemetry is disabled (--cgroup-switches=off)".to_string());
-        }
 
         let canonical_root = fs::canonicalize(&self.config.cgroup_root)
             .unwrap_or_else(|_| self.config.cgroup_root.clone());
@@ -671,6 +670,22 @@ mod tests {
             .configure_cgroup(Some(target_cg.to_str().unwrap()))
             .unwrap();
         assert_eq!(dyn_srcs.len(), 4);
+        let sys_sw_desc = dyn_srcs
+            .iter()
+            .find(|s| s.source_path == "system/scheduler/voluntary_switches")
+            .unwrap();
+        assert_eq!(
+            sys_sw_desc.labels.get("scope").map(String::as_str),
+            Some("system")
+        );
+        let cg_sw_desc = dyn_srcs
+            .iter()
+            .find(|s| s.source_path == "cgroup/scheduler/voluntary_switches")
+            .unwrap();
+        assert_eq!(
+            cg_sw_desc.labels.get("scope").map(String::as_str),
+            Some("cgroup")
+        );
 
         let readings: BTreeMap<u32, RawValue> = backend.sample().into_iter().collect();
         assert_eq!(
@@ -698,5 +713,34 @@ mod tests {
 
         let _ = fs::remove_dir_all(root);
         let _ = fs::remove_dir_all(outside);
+    }
+
+    #[test]
+    fn off_mode_still_exposes_cpu_stat_without_switch_counters() {
+        let root = unique_tmp("off");
+        let cg_root = root.join("cgroup");
+        let target_cg = cg_root.join("wattch-job");
+        fs::create_dir_all(&target_cg).unwrap();
+        fs::write(target_cg.join("cpu.stat"), "usage_usec 42000\n").unwrap();
+
+        let mut backend = CgroupTelemetryBackend::new(CgroupTelemetryConfig {
+            node_id: "test-node".to_string(),
+            cgroup_root: cg_root,
+            proc_root: root.join("proc"),
+            switch_mode: CgroupSwitchMode::Off,
+            switch_rate_ceiling_hz: DEFAULT_SWITCH_RATE_CEILING_HZ,
+        });
+
+        let dyn_srcs = backend
+            .configure_cgroup(Some(target_cg.to_str().unwrap()))
+            .unwrap();
+        assert_eq!(dyn_srcs.len(), 1);
+        assert_eq!(dyn_srcs[0].source_path, "cgroup/cpu/usage_ns");
+        let readings: BTreeMap<u32, RawValue> = backend.sample().into_iter().collect();
+        assert_eq!(
+            readings.get(&SRC_CGROUP_CPU_NS),
+            Some(&RawValue::I64(42_000_000))
+        );
+        let _ = fs::remove_dir_all(root);
     }
 }

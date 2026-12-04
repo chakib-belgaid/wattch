@@ -114,12 +114,13 @@ def _format_compare_text(report: dict[str, Any]) -> str:
     sb = report["summary"]["b"]
     delta = report["delta"]
     pct = _fmt_opt(delta["pct_change_j"], "+.1f", "%")
+    est_label = "drift_adjusted" if report.get("model_path") is not None else "level"
     lines = [
         f"wattch-impact compare (ABBA x {report['abba_blocks']}, {len(report['runs'])} runs)",
         f"  A: {report['cmd_a']}",
-        f"     median drift_adjusted: {_fmt_opt(sa['impact_j'], '+.2f', ' J')}  ({_fmt_opt(sa['impact_w'], '+.2f', ' W')}, {sa['duration_s']:.2f} s, valid {sa['valid_count']}/{sa['count']})",
+        f"     median {est_label}: {_fmt_opt(sa['impact_j'], '+.2f', ' J')}  ({_fmt_opt(sa['impact_w'], '+.2f', ' W')}, {sa['duration_s']:.2f} s, valid {sa['valid_count']}/{sa['count']}, usable {sa['usable_count']}/{sa['count']})",
         f"  B: {report['cmd_b']}",
-        f"     median drift_adjusted: {_fmt_opt(sb['impact_j'], '+.2f', ' J')}  ({_fmt_opt(sb['impact_w'], '+.2f', ' W')}, {sb['duration_s']:.2f} s, valid {sb['valid_count']}/{sb['count']})",
+        f"     median {est_label}: {_fmt_opt(sb['impact_j'], '+.2f', ' J')}  ({_fmt_opt(sb['impact_w'], '+.2f', ' W')}, {sb['duration_s']:.2f} s, valid {sb['valid_count']}/{sb['count']}, usable {sb['usable_count']}/{sb['count']})",
         f"  delta (B - A): {_fmt_opt(delta['impact_j'], '+.2f', ' J')} ({pct})  |  {_fmt_opt(delta['impact_w'], '+.2f', ' W')}  |  B lower {delta['b_lower_pairs']}/{delta['total_pairs']} pairs",
     ]
     return "\n".join(lines)
@@ -334,6 +335,8 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     cmp_p.add_argument("--model", type=Path, default=None)
     cmp_p.add_argument("--no-model", action="store_true")
+    cmp_p.add_argument("--cgroup-path", default=None)
+    cmp_p.add_argument("--guard-check-s", type=float, default=0.25)
     cmp_p.add_argument("--anchor-gap-tol", type=float, default=None)
     cmp_p.add_argument("--format", choices=["json", "text"], default="json")
     cmp_p.add_argument("--output", type=Path, default=None)
@@ -490,7 +493,7 @@ def _cmd_run(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
         "command": cmd,
     }
 
-    rc = 0
+    rc = 2 if res.record.validity == ValidityStatus.INVALID else 0
     if args.budget_j is not None:
         payload["budget_joules"] = args.budget_j
         if res.record.validity == ValidityStatus.INVALID:
@@ -518,20 +521,29 @@ def _cmd_run(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
     return rc
 
 
-def _summarize_arm(records: list[ImpactRecord]) -> dict[str, Any]:
+def _summarize_arm(runs: list[tuple[ImpactRecord, int]]) -> dict[str, Any]:
     def _med(xs: list[float]) -> float | None:
         return statistics.median(xs) if xs else None
 
-    imp_j = [r.drift_adjusted.impact_j for r in records if r.drift_adjusted.impact_j is not None]
-    imp_w = [r.drift_adjusted.impact_w for r in records if r.drift_adjusted.impact_w is not None]
-    lvl_j = [r.level.impact_j for r in records if r.level.impact_j is not None]
-    lvl_w = [r.level.impact_w for r in records if r.level.impact_w is not None]
-    durs = [r.duration_s for r in records]
+    usable = [
+        r
+        for r, ec in runs
+        if r.validity != ValidityStatus.INVALID and ec == 0
+    ]
+    imp_j = [r.drift_adjusted.impact_j for r in usable if r.drift_adjusted.impact_j is not None]
+    imp_w = [r.drift_adjusted.impact_w for r in usable if r.drift_adjusted.impact_w is not None]
+    lvl_j = [r.level.impact_j for r in usable if r.level.impact_j is not None]
+    lvl_w = [r.level.impact_w for r in usable if r.level.impact_w is not None]
+    durs = [r.duration_s for r in usable]
     return {
-        "count": len(records),
-        "valid_count": sum(1 for r in records if r.validity == ValidityStatus.VALID),
-        "degraded_count": sum(1 for r in records if r.validity == ValidityStatus.DEGRADED),
-        "invalid_count": sum(1 for r in records if r.validity == ValidityStatus.INVALID),
+        "count": len(runs),
+        "usable_count": len(usable),
+        "valid_count": sum(1 for r, ec in runs if r.validity == ValidityStatus.VALID and ec == 0),
+        "degraded_count": sum(
+            1 for r, ec in runs if r.validity == ValidityStatus.DEGRADED and ec == 0
+        ),
+        "invalid_count": sum(1 for r, _ec in runs if r.validity == ValidityStatus.INVALID),
+        "failed_exit_count": sum(1 for _r, ec in runs if ec != 0),
         "impact_j": _med(imp_j),
         "impact_w": _med(imp_w),
         "level_impact_j": _med(lvl_j),
@@ -554,8 +566,8 @@ def _cmd_compare(args: argparse.Namespace) -> int:
     # Balanced ABBA schedule removes linear thermal/background drift across arms.
     order = ["a", "b", "b", "a"] * args.repeats
     runs_out: list[dict[str, Any]] = []
-    recs_a: list[ImpactRecord] = []
-    recs_b: list[ImpactRecord] = []
+    recs_a: list[tuple[ImpactRecord, int]] = []
+    recs_b: list[tuple[ImpactRecord, int]] = []
     for idx, arm in enumerate(order, start=1):
         argv = argv_a if arm == "a" else argv_b
         res = runner.run_command(
@@ -563,13 +575,15 @@ def _cmd_compare(args: argparse.Namespace) -> int:
             run_id=f"cmp-{idx:02d}-{arm}",
             pre_s=args.pre_s,
             post_s=args.post_s,
+            cgroup_path=args.cgroup_path,
+            guard_check_s=args.guard_check_s if args.guard_check_s > 0 else None,
             stdout=out_redir,
             stderr=out_redir,
         )
         if arm == "a":
-            recs_a.append(res.record)
+            recs_a.append((res.record, res.exit_code))
         else:
-            recs_b.append(res.record)
+            recs_b.append((res.record, res.exit_code))
         runs_out.append(
             {
                 "arm": arm,
@@ -597,15 +611,20 @@ def _cmd_compare(args: argparse.Namespace) -> int:
         else None
     )
 
-    pair_count = min(len(recs_a), len(recs_b))
+    usable_pairs = 0
     b_lower = 0
-    for ra, rb in zip(recs_a, recs_b):
+    for (ra, eca), (rb, ecb) in zip(recs_a, recs_b):
         if (
-            ra.drift_adjusted.impact_j is not None
+            eca == 0
+            and ecb == 0
+            and ra.validity != ValidityStatus.INVALID
+            and rb.validity != ValidityStatus.INVALID
+            and ra.drift_adjusted.impact_j is not None
             and rb.drift_adjusted.impact_j is not None
-            and rb.drift_adjusted.impact_j < ra.drift_adjusted.impact_j
         ):
-            b_lower += 1
+            usable_pairs += 1
+            if rb.drift_adjusted.impact_j < ra.drift_adjusted.impact_j:
+                b_lower += 1
 
     report: dict[str, Any] = {
         "schema_version": CLI_SCHEMA_VERSION,
@@ -620,7 +639,7 @@ def _cmd_compare(args: argparse.Namespace) -> int:
             "impact_w": d_w,
             "pct_change_j": pct_j,
             "b_lower_pairs": b_lower,
-            "total_pairs": pair_count,
+            "total_pairs": usable_pairs,
         },
         "runs": runs_out,
     }
