@@ -172,40 +172,58 @@ class LocalKnnBackgroundModel:
         weights = [math.exp(-0.5 * (d / scale) ** 2) + 1e-9 for d, _ in top]
         w_sum = sum(weights)
 
-        # Locally weighted linear Ridge centered at query x:
+        # Locally weighted Huber-IRLS Ridge centered at query x:
         # y_i ≈ beta_0 + beta^T (x_i - x) => prediction at x is simply beta_0!
+        # 3 Huber-IRLS passes damp transient desktop calibration outliers while
+        # preserving exact local slope fidelity on clean lab data.
         dim = len(x)
         p = dim + 1
-        ata = [[0.0] * p for _ in range(p)]
-        atb = [0.0] * p
-        for w, (_, idx) in zip(weights, top):
-            xi = self._x_std[idx]
-            yi = self._y[idx]
-            row = [1.0] + [xi[j] - x[j] for j in range(dim)]
-            for r in range(p):
-                wr = w * row[r]
-                atb[r] += wr * yi
-                for c in range(p):
-                    ata[r][c] += wr * row[c]
-        # Regularize slopes (not intercept) so degenerate neighborhoods fall back smoothly to weighted mean
-        lam = self.local_ridge * w_sum
-        for j in range(1, p):
-            ata[j][j] += lam
+        rows = [[1.0] + [self._x_std[idx][j] - x[j] for j in range(dim)] for _, idx in top]
+        ys = [self._y[idx] for _, idx in top]
+        huber_delta = max(0.75, 1.5 * (self.loo_med_ae_w or 0.75))
 
-        beta = _solve_linear(ata, atb) if k_eff >= p else None
+        eff_weights = list(weights)
+        beta: list[float] | None = None
+        if k_eff >= p:
+            for _iter in range(3):
+                ew_sum = sum(eff_weights)
+                if ew_sum <= 0.0:
+                    break
+                ata = [[0.0] * p for _ in range(p)]
+                atb = [0.0] * p
+                for w, row, yi in zip(eff_weights, rows, ys):
+                    for r in range(p):
+                        wr = w * row[r]
+                        atb[r] += wr * yi
+                        for c in range(p):
+                            ata[r][c] += wr * row[c]
+                lam = self.local_ridge * ew_sum
+                for j in range(1, p):
+                    ata[j][j] += lam
+                cand = _solve_linear(ata, atb)
+                if cand is None or not math.isfinite(cand[0]):
+                    break
+                beta = cand
+                new_w: list[float] = []
+                for base_w, row, yi in zip(weights, rows, ys):
+                    yhat = beta[0] + sum(beta[j + 1] * row[j + 1] for j in range(dim))
+                    r_abs = abs(yi - yhat)
+                    h_fac = 1.0 if r_abs <= huber_delta else (huber_delta / r_abs)
+                    new_w.append(base_w * h_fac)
+                eff_weights = new_w
+
+        ew_sum = sum(eff_weights) if sum(eff_weights) > 0.0 else w_sum
         if beta is not None and math.isfinite(beta[0]):
             pred = beta[0]
-            # Compute local weighted residual variance around the local linear fit
             var = 0.0
-            for w, (_, idx) in zip(weights, top):
-                xi = self._x_std[idx]
-                yhat = beta[0] + sum(beta[j + 1] * (xi[j] - x[j]) for j in range(dim))
-                diff = self._y[idx] - yhat
+            for w, row, yi in zip(eff_weights, rows, ys):
+                yhat = beta[0] + sum(beta[j + 1] * row[j + 1] for j in range(dim))
+                diff = yi - yhat
                 var += w * diff * diff
-            var /= w_sum
+            var /= ew_sum
         else:
-            pred = sum(w * self._y[idx] for w, (_, idx) in zip(weights, top)) / w_sum
-            var = sum(w * (self._y[idx] - pred) ** 2 for w, (_, idx) in zip(weights, top)) / w_sum
+            pred = sum(w * yi for w, yi in zip(weights, ys)) / w_sum
+            var = sum(w * (yi - pred) ** 2 for w, yi in zip(weights, ys)) / w_sum
 
         # Clamp physically impossible negative package power
         pred = max(0.0, pred)

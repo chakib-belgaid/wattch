@@ -351,3 +351,94 @@ def test_impact_runner_and_cli_end_to_end(tmp_path, capsys):
         assert out_json.is_file()
     finally:
         daemon.close()
+
+
+def test_huber_irls_resists_calibration_spike_and_explained_drift_stays_valid():
+    pts = _calibration_bank()
+    # Inject a corrupted +25 W transient desktop spike near (100 Hz, 0.15)
+    pts.append(CalibrationPoint(wake_s=110.0, cpu_frac=0.14, pkg_w=35.0, label="spike"))
+    model = LocalKnnBackgroundModel(k=6).fit(pts)
+    truth = _synthetic_host_curve(100.0, 0.15)
+    pred = model.predict(RestFeatures(wake_s=100.0, cpu_frac=0.15))
+    assert abs(pred.predicted_w - truth) < 1.2
+
+    # Explained background shift with intact pre/post anchor should stay VALID (no false divergence)
+    est = ImpactEstimator(model=model, anchor_gap_tol_w=0.8, divergence_tol_w=0.75)
+    bg_pre = RestFeatures(wake_s=50.0, cpu_frac=0.05)
+    bg_during = RestFeatures(wake_s=1000.0, cpu_frac=0.35)
+    obs = RunObservation(
+        run_id="explained-drift",
+        target_duration_s=5.0,
+        target_pkg_w=_synthetic_host_curve(1000.0, 0.35) + 2.0,
+        during_rest=bg_during,
+        pre=BackgroundSlice(pkg_w=_synthetic_host_curve(50.0, 0.05), duration_s=3.0, rest=bg_pre),
+        post=BackgroundSlice(pkg_w=_synthetic_host_curve(50.0, 0.05), duration_s=3.0, rest=bg_pre),
+    )
+    rec = est.estimate(obs)
+    assert rec.validity == ValidityStatus.VALID
+    assert "level_drift_divergence" not in rec.reasons
+    assert abs(rec.drift_adjusted.impact_w - 2.0) < 1.0
+
+
+def test_interval_average_overlap_integration():
+    from pywattch._messages import RawSample, RawSampleBatch, SourceDescriptor
+    from pywattch.impact.runner import SourceMap, extract_interval_slice_metrics
+
+    cpu = SourceDescriptor(
+        local_source_id=1,
+        source_uid="apple-powermetrics://local/cpu/package/0/power",
+        node_id="local",
+        backend="apple-powermetrics",
+        kind="CPU_POWER",
+        unit="MILLIWATT",
+        temporality="INTERVAL_AVERAGE",
+        evidence_class="TOOL_DERIVED_ESTIMATE",
+        source_path="cpu/package/0/power",
+        clock_domain="monotonic",
+        sampling_mode="POLLING",
+        nominal_period_ns=500_000_000,
+    )
+    gpu = SourceDescriptor(
+        local_source_id=2,
+        source_uid="apple-powermetrics://local/gpu/0/power",
+        node_id="local",
+        backend="apple-powermetrics",
+        kind="GPU_POWER",
+        unit="MILLIWATT",
+        temporality="INTERVAL_AVERAGE",
+        evidence_class="TOOL_DERIVED_ESTIMATE",
+        source_path="gpu/0/power",
+        clock_domain="monotonic",
+        sampling_mode="POLLING",
+        nominal_period_ns=500_000_000,
+    )
+    el = SourceDescriptor(
+        local_source_id=3,
+        source_uid="apple-powermetrics://local/collector/powermetrics/frame/elapsed_ns",
+        node_id="local",
+        backend="apple-powermetrics",
+        kind="SAMPLE_INTERVAL_DURATION",
+        unit="NANOSECOND",
+        temporality="DELTA",
+        evidence_class="OS_TELEMETRY",
+        source_path="collector/powermetrics/frame/elapsed_ns",
+        clock_domain="monotonic",
+        sampling_mode="POLLING",
+    )
+    smap = SourceMap.from_sources([cpu, gpu, el])
+    assert smap.is_interval_power
+
+    # Two 500 ms frames: [0.5s, 1.0s] at 6000 mW, [1.0s, 1.5s] at 10000 mW -> overlap [0.75s, 1.25s] = 8.0 W
+    b1 = RawSampleBatch(
+        "r", "local", 1,
+        (RawSample(1, 0, 1_000_000_000, 6000.0), RawSample(2, 0, 1_000_000_000, 500.0), RawSample(3, 0, 1_000_000_000, 500_000_000)),
+    )
+    b2 = RawSampleBatch(
+        "r", "local", 2,
+        (RawSample(1, 1, 1_500_000_000, 10000.0), RawSample(2, 1, 1_500_000_000, 1500.0), RawSample(3, 1, 1_500_000_000, 500_000_000)),
+    )
+    sl = extract_interval_slice_metrics(
+        [b1, b2], 750_000_000, 1_250_000_000, smap, os0=None, os1=None, subtract_target=False
+    )
+    assert abs(sl.pkg_w - 8.0) < 1e-6
+    assert sl.gpu_w is not None and abs(sl.gpu_w - 1.0) < 1e-6

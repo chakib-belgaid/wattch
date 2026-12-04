@@ -283,6 +283,40 @@ where
             // directory (mode 0750, set above) mitigates TOCTOU on the
             // stale-socket probe.
             fs::set_permissions(&path, Permissions::from_mode(0o660))?;
+            // When running as root with a single explicit non-root --allow-gid or
+            // --allow-uid (e.g. macOS `sudo wattch-powerd --allow-uid $UID`), align
+            // the socket's owning group so that user can pass VFS 0660 connect()
+            // checks; kernel-verified PeerPolicy still enforces exact uid/gid.
+            if nix::unistd::geteuid().is_root() {
+                let target_gid = if peer_policy.allowed_gids.len() == 1 {
+                    Some(nix::unistd::Gid::from_raw(peer_policy.allowed_gids[0]))
+                } else {
+                    let non_root_uids: Vec<u32> = peer_policy
+                        .allowed_uids
+                        .iter()
+                        .copied()
+                        .filter(|&u| u != 0)
+                        .collect();
+                    if non_root_uids.len() == 1 {
+                        nix::unistd::User::from_uid(nix::unistd::Uid::from_raw(non_root_uids[0]))
+                            .ok()
+                            .flatten()
+                            .map(|u| u.gid)
+                    } else {
+                        None
+                    }
+                };
+                if let Some(gid) = target_gid {
+                    if let Err(err) = std::os::unix::fs::chown(&path, None, Some(gid.as_raw())) {
+                        warn!(
+                            path = %path.display(),
+                            gid = gid.as_raw(),
+                            error = %err,
+                            "failed to align socket group ownership"
+                        );
+                    }
+                }
+            }
             (listener, path, true)
         }
         SocketSource::Activated(listener) => {

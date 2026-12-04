@@ -7,11 +7,14 @@ the Python standard library.
 """
 from __future__ import annotations
 
+import ctypes
 import math
 import multiprocessing
 import os
+import resource
 import select
 import subprocess
+import sys
 import time
 import uuid
 from dataclasses import dataclass
@@ -39,6 +42,77 @@ _ENERGY_UNIT_TO_JOULES: dict[str, float] = {
     "NANOJOULE": 1e-9,
 }
 
+_POWER_UNIT_TO_WATTS: dict[str, float] = {
+    "WATT": 1.0,
+    "MILLIWATT": 1e-3,
+    "MICROWATT": 1e-6,
+}
+
+
+@dataclass(frozen=True)
+class _DarwinOsSnap:
+    """Unprivileged macOS Mach CPU ticks + POSIX child rusage snapshot."""
+
+    user: int
+    system: int
+    idle: int
+    nice: int
+    child_cpu_s: float
+    child_nvcsw: int
+
+
+def _snapshot_darwin_os() -> _DarwinOsSnap | None:
+    if sys.platform != "darwin":
+        return None
+    try:
+        lib = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+
+        class _HostCpuLoadInfo(ctypes.Structure):
+            _fields_ = [("cpu_ticks", ctypes.c_uint32 * 4)]
+
+        info = _HostCpuLoadInfo()
+        count = ctypes.c_uint32(4)
+        rc = lib.host_statistics(
+            lib.mach_host_self(), 3, ctypes.byref(info), ctypes.byref(count)
+        )
+        if rc != 0:
+            return None
+        ru = resource.getrusage(resource.RUSAGE_CHILDREN)
+        return _DarwinOsSnap(
+            user=int(info.cpu_ticks[0]),
+            system=int(info.cpu_ticks[1]),
+            idle=int(info.cpu_ticks[2]),
+            nice=int(info.cpu_ticks[3]),
+            child_cpu_s=float(ru.ru_utime + ru.ru_stime),
+            child_nvcsw=int(ru.ru_nvcsw),
+        )
+    except Exception:
+        return None
+
+
+def _darwin_cpu_deltas(
+    s0: _DarwinOsSnap | None,
+    s1: _DarwinOsSnap | None,
+    dt_s: float,
+    n_cpus: int,
+    *,
+    subtract_target: bool,
+) -> tuple[float | None, float | None, float | None, float]:
+    """Return `(sys_cpu_frac, tgt_cpu_frac, rest_cpu_frac, tgt_wake_s)` on macOS."""
+    if s0 is None or s1 is None or dt_s <= 0.0:
+        return None, None, None, 0.0
+    du = (s1.user - s0.user) & 0xFFFFFFFF
+    ds = (s1.system - s0.system) & 0xFFFFFFFF
+    di = (s1.idle - s0.idle) & 0xFFFFFFFF
+    dn = (s1.nice - s0.nice) & 0xFFFFFFFF
+    tot = du + ds + di + dn
+    sys_frac = (du + ds + dn) / tot if tot > 0 else 0.0
+    tgt_cpu_s = max(0.0, s1.child_cpu_s - s0.child_cpu_s)
+    tgt_frac = min(1.0, tgt_cpu_s / (dt_s * max(1, n_cpus))) if subtract_target else 0.0
+    rest_frac = max(0.0, sys_frac - tgt_frac) if subtract_target else sys_frac
+    tgt_wake_s = max(0.0, (s1.child_nvcsw - s0.child_nvcsw) / dt_s) if subtract_target else 0.0
+    return sys_frac, (tgt_frac if subtract_target else None), rest_frac, tgt_wake_s
+
 
 @dataclass(frozen=True)
 class SourceMap:
@@ -53,6 +127,10 @@ class SourceMap:
     high_switch_rate: SourceDescriptor | None
     cstate_usage: tuple[SourceDescriptor, ...]
     n_cpus: int
+    is_interval_power: bool = False
+    gpu_power: SourceDescriptor | None = None
+    ane_power: SourceDescriptor | None = None
+    elapsed_ns: SourceDescriptor | None = None
 
     @classmethod
     def from_sources(
@@ -77,9 +155,22 @@ class SourceMap:
                     break
             if pkg is None:
                 pkg = by_path.get("cpu/package/0/energy")
+            if pkg is None:
+                for s in sources:
+                    if s.kind == "CPU_POWER":
+                        pkg = s
+                        break
+            if pkg is None:
+                pkg = by_path.get("cpu/package/0/power")
         if pkg is None:
-            raise RuntimeError("daemon advertised no CPU_PACKAGE_ENERGY source")
+            raise RuntimeError("daemon advertised no CPU_PACKAGE_ENERGY or CPU_POWER source")
 
+        gpu_p = next((s for s in sources if s.kind == "GPU_POWER"), None)
+        ane_p = next((s for s in sources if s.kind == "ANE_POWER"), None)
+        elapsed = next(
+            (s for s in sources if s.unit == "NANOSECOND" and "elapsed" in s.source_path),
+            None,
+        )
         cstate_usage = tuple(
             s
             for s in sources
@@ -97,6 +188,10 @@ class SourceMap:
             high_switch_rate=by_path.get("cgroup/scheduler/high_switch_rate"),
             cstate_usage=cstate_usage,
             n_cpus=n_cpus if n_cpus is not None else max(1, os.cpu_count() or 1),
+            is_interval_power=(pkg.temporality != "CUMULATIVE"),
+            gpu_power=gpu_p,
+            ane_power=ane_p,
+            elapsed_ns=elapsed,
         )
 
 
@@ -145,6 +240,8 @@ class SliceMetrics:
     cstate_usage_s: float | None
     wrap_discontinuous: bool
     high_switch_rate: bool
+    gpu_w: float | None = None
+    ane_w: float | None = None
 
 
 def extract_slice_metrics(
@@ -266,6 +363,104 @@ def extract_slice_metrics(
     )
 
 
+def extract_interval_slice_metrics(
+    all_batches: Sequence[RawSampleBatch],
+    t0_ns: int,
+    t1_ns: int,
+    smap: SourceMap,
+    *,
+    os0: _DarwinOsSnap | None,
+    os1: _DarwinOsSnap | None,
+    subtract_target: bool,
+) -> SliceMetrics:
+    """Overlap-weighted average power for `INTERVAL_AVERAGE` sources (e.g. macOS powermetrics)."""
+    dt_s = (t1_ns - t0_ns) / 1e9
+    if dt_s <= 0.0:
+        raise RuntimeError(f"non-positive interval window: {dt_s:.6f}s")
+
+    scale = _POWER_UNIT_TO_WATTS.get(smap.pkg_energy.unit.upper(), 1e-3)
+    default_dur_ns = smap.pkg_energy.nominal_period_ns or 500_000_000
+    pkg_id = smap.pkg_energy.local_source_id
+    elapsed_id = smap.elapsed_ns.local_source_id if smap.elapsed_ns is not None else None
+
+    weighted_sum = 0.0
+    total_ov_ns = 0.0
+    nearest_dist = float("inf")
+    nearest_w: float | None = None
+    mid_ns = 0.5 * (t0_ns + t1_ns)
+
+    for batch in all_batches:
+        m = _sample_by_id(batch)
+        s = m.get(pkg_id)
+        if s is None:
+            continue
+        p_w = s.numeric_value * scale
+        dur_ns = default_dur_ns
+        if elapsed_id is not None and elapsed_id in m:
+            d_val = int(m[elapsed_id].numeric_value)
+            if d_val > 0:
+                dur_ns = d_val
+        end_ns = s.monotonic_ns
+        start_ns = end_ns - dur_ns
+        ov = min(end_ns, t1_ns) - max(start_ns, t0_ns)
+        if ov > 0:
+            weighted_sum += p_w * ov
+            total_ov_ns += ov
+        dist = abs(0.5 * (start_ns + end_ns) - mid_ns)
+        if dist < nearest_dist:
+            nearest_dist = dist
+            nearest_w = p_w
+
+    if total_ov_ns > 0.0:
+        pkg_w = weighted_sum / total_ov_ns
+    elif nearest_w is not None:
+        pkg_w = nearest_w
+    else:
+        raise RuntimeError("no INTERVAL_AVERAGE power samples received during window")
+
+    def _avg_power_for(desc: SourceDescriptor | None) -> float | None:
+        if desc is None:
+            return None
+        sc = _POWER_UNIT_TO_WATTS.get(desc.unit.upper(), 1e-3)
+        sid = desc.local_source_id
+        wsum = 0.0
+        ovsum = 0.0
+        for batch in all_batches:
+            m = _sample_by_id(batch)
+            s = m.get(sid)
+            if s is None:
+                continue
+            dur = default_dur_ns
+            if elapsed_id is not None and elapsed_id in m:
+                dv = int(m[elapsed_id].numeric_value)
+                if dv > 0:
+                    dur = dv
+            ov = min(s.monotonic_ns, t1_ns) - max(s.monotonic_ns - dur, t0_ns)
+            if ov > 0:
+                wsum += s.numeric_value * sc * ov
+                ovsum += ov
+        return (wsum / ovsum) if ovsum > 0.0 else None
+
+    sys_cpu, tgt_cpu, rest_cpu, tgt_wake = _darwin_cpu_deltas(
+        os0, os1, dt_s, smap.n_cpus, subtract_target=subtract_target
+    )
+    return SliceMetrics(
+        duration_s=dt_s,
+        pkg_w=pkg_w,
+        sys_cpu_frac=sys_cpu,
+        tgt_cpu_frac=tgt_cpu,
+        rest_cpu_frac=rest_cpu,
+        sys_wake_s=0.0,
+        tgt_wake_s=tgt_wake,
+        rest_wake_s=0.0,
+        cstate_usage_s=None,
+        wrap_discontinuous=False,
+        high_switch_rate=False,
+        gpu_w=_avg_power_for(smap.gpu_power),
+        ane_w=_avg_power_for(smap.ane_power),
+    )
+
+
 def _resolve_cgroup_fs_path(cgroup_path: str) -> Path:
     p = Path(cgroup_path)
     if p.exists():
@@ -383,124 +578,211 @@ class ImpactRunner:
 
         try:
             with WattchClient(self.socket_path, client_name="wattch-impact") as client:
-                try:
-                    ack = client.start_capture(
+                static_smap = SourceMap.from_sources(
+                    client.sources, package_source_path=self.package_source_path
+                )
+                if static_smap.is_interval_power:
+                    cg_wire_path = None
+                    resolved_cg = None
+                    period_ns = static_smap.pkg_energy.nominal_period_ns or 500_000_000
+                    poll_ms = max(100, min(250, int(period_ns // 2_000_000)))
+                    tail_s = min(1.5, max(0.3, (period_ns / 1e9) * 1.15))
+                    client.start_capture(
                         rid,
-                        interval_ms=0,
-                        event_reads=True,
-                        cgroup_path=cg_wire_path,
+                        interval_ms=poll_ms,
+                        event_reads=False,
+                        cgroup_path=None,
                         on_raw_batch=on_raw_batch,
                     )
-                except Exception:
-                    if cg_wire_path is not None and cgroup_path is None:
-                        # Daemon may run with --cgroup-switches=off or without cgroup support;
-                        # degrade gracefully to system-only capture.
-                        cg_wire_path = None
-                        resolved_cg = None
+                    smap = static_smap
+
+                    def stamp_ns(event_id: str, kind: str) -> tuple[int, _DarwinOsSnap | None]:
+                        os_snap = _snapshot_darwin_os()
+                        ev_ack = client.record_event(rid, event_id, kind)
+                        return ev_ack.event.monotonic_ns, os_snap
+
+                    pre_t0: int | None = None
+                    pre_os0: _DarwinOsSnap | None = None
+                    if pre_s > 0.0:
+                        pre_t0, pre_os0 = stamp_ns("pre-start", "PRE_WINDOW_START")
+                        time.sleep(pre_s)
+
+                    spawn_ns, spawn_os = stamp_ns("target-spawn", "TARGET_SPAWN")
+                    proc = subprocess.Popen(
+                        list(command),
+                        env=env,
+                        cwd=cwd,
+                        stdout=stdout,
+                        stderr=stderr,
+                    )
+                    proc.wait()
+                    exit_code = int(proc.returncode or 0)
+                    exit_ns, exit_os = stamp_ns("target-exit", "TARGET_EXIT")
+
+                    post_t1: int | None = None
+                    post_os1: _DarwinOsSnap | None = None
+                    if post_s > 0.0:
+                        time.sleep(post_s)
+                        post_t1, post_os1 = stamp_ns("recovery-end", "RECOVERY_END")
+
+                    time.sleep(tail_s)
+                    client.stop_capture(rid)
+
+                    ordered = [batches[seq] for seq in batch_order]
+                    pre_metrics = (
+                        extract_interval_slice_metrics(
+                            ordered,
+                            pre_t0,
+                            spawn_ns,
+                            smap,
+                            os0=pre_os0,
+                            os1=spawn_os,
+                            subtract_target=False,
+                        )
+                        if pre_t0 is not None
+                        else None
+                    )
+                    during_metrics = extract_interval_slice_metrics(
+                        ordered,
+                        spawn_ns,
+                        exit_ns,
+                        smap,
+                        os0=spawn_os,
+                        os1=exit_os,
+                        subtract_target=True,
+                    )
+                    post_metrics = (
+                        extract_interval_slice_metrics(
+                            ordered,
+                            exit_ns,
+                            post_t1,
+                            smap,
+                            os0=exit_os,
+                            os1=post_os1,
+                            subtract_target=False,
+                        )
+                        if post_t1 is not None
+                        else None
+                    )
+                else:
+                    try:
                         ack = client.start_capture(
                             rid,
                             interval_ms=0,
                             event_reads=True,
-                            cgroup_path=None,
+                            cgroup_path=cg_wire_path,
                             on_raw_batch=on_raw_batch,
                         )
-                    else:
-                        raise
-
-                if not ack.event_reads:
-                    raise RuntimeError("daemon did not grant milestone event_reads")
-
-                smap = SourceMap.from_sources(
-                    client.sources, package_source_path=self.package_source_path
-                )
-
-                def stamp(event_id: str, kind: str) -> RawSampleBatch:
-                    ev_ack = client.record_event(rid, event_id, kind)
-                    if ev_ack.event.read is not None:
-                        bseq = ev_ack.event.read.batch_sequence_no
-                        batch = batches.get(bseq)
-                        if batch is None:
-                            raise RuntimeError(
-                                f"missing RawSampleBatch {bseq} for milestone {kind}"
+                    except Exception:
+                        if cg_wire_path is not None and cgroup_path is None:
+                            # Daemon may run with --cgroup-switches=off or without cgroup support;
+                            # degrade gracefully to system-only capture.
+                            cg_wire_path = None
+                            resolved_cg = None
+                            ack = client.start_capture(
+                                rid,
+                                interval_ms=0,
+                                event_reads=True,
+                                cgroup_path=None,
+                                on_raw_batch=on_raw_batch,
                             )
-                        return batch
-                    if batch_order:
-                        # Daemon throttled an event read because a batch was just acquired
-                        # within min_interval_ms (e.g. opening batch or sub-10ms target).
-                        return batches[batch_order[-1]]
-                    raise RuntimeError(
-                        f"daemon did not attach an EventRead to milestone {kind}"
+                        else:
+                            raise
+
+                    if not ack.event_reads:
+                        raise RuntimeError("daemon did not grant milestone event_reads")
+
+                    smap = SourceMap.from_sources(
+                        client.sources, package_source_path=self.package_source_path
                     )
 
-                # Respect daemon min_interval_ms (default 10 ms) after opening batch 0.
-                time.sleep(0.015)
+                    def stamp(event_id: str, kind: str) -> RawSampleBatch:
+                        ev_ack = client.record_event(rid, event_id, kind)
+                        if ev_ack.event.read is not None:
+                            bseq = ev_ack.event.read.batch_sequence_no
+                            batch = batches.get(bseq)
+                            if batch is None:
+                                raise RuntimeError(
+                                    f"missing RawSampleBatch {bseq} for milestone {kind}"
+                                )
+                            return batch
+                        if batch_order:
+                            # Daemon throttled an event read because a batch was just acquired
+                            # within min_interval_ms (e.g. opening batch or sub-10ms target).
+                            return batches[batch_order[-1]]
+                        raise RuntimeError(
+                            f"daemon did not attach an EventRead to milestone {kind}"
+                        )
 
-                pre_batch: RawSampleBatch | None = None
-                if pre_s > 0.0:
-                    pre_batch = stamp("pre-start", "PRE_WINDOW_START")
-                    time.sleep(pre_s)
+                    # Respect daemon min_interval_ms (default 10 ms) after opening batch 0.
+                    time.sleep(0.015)
 
-                spawn_batch = stamp("target-spawn", "TARGET_SPAWN")
+                    pre_batch: RawSampleBatch | None = None
+                    if pre_s > 0.0:
+                        pre_batch = stamp("pre-start", "PRE_WINDOW_START")
+                        time.sleep(pre_s)
 
-                preexec: Callable[[], None] | None = None
-                if resolved_cg is not None:
-                    procs_file = resolved_cg / "cgroup.procs"
-                    if procs_file.is_file() and os.access(procs_file, os.W_OK):
+                    spawn_batch = stamp("target-spawn", "TARGET_SPAWN")
 
-                        def _enter_cgroup(path: Path = procs_file) -> None:
-                            with open(path, "w", encoding="utf-8") as fh:
-                                fh.write(f"{os.getpid()}\n")
+                    preexec: Callable[[], None] | None = None
+                    if resolved_cg is not None:
+                        procs_file = resolved_cg / "cgroup.procs"
+                        if procs_file.is_file() and os.access(procs_file, os.W_OK):
 
-                        preexec = _enter_cgroup
+                            def _enter_cgroup(path: Path = procs_file) -> None:
+                                with open(path, "w", encoding="utf-8") as fh:
+                                    fh.write(f"{os.getpid()}\n")
 
-                proc = subprocess.Popen(
-                    list(command),
-                    env=env,
-                    cwd=cwd,
-                    stdout=stdout,
-                    stderr=stderr,
-                    preexec_fn=preexec,
-                )
+                            preexec = _enter_cgroup
 
-                mid_batches: list[RawSampleBatch] = []
-                if guard_check_s is not None and guard_check_s > 0.0 and cg_wire_path is not None:
-                    try:
-                        proc.wait(timeout=guard_check_s)
-                    except subprocess.TimeoutExpired:
-                        # Single 250ms rate check trips the daemon's 100k/s perf guard early
-                        # if the target itself is a high-rate ping-pong workload.
-                        mid_batches.append(stamp("guard-check", "GUARD_CHECK"))
+                    proc = subprocess.Popen(
+                        list(command),
+                        env=env,
+                        cwd=cwd,
+                        stdout=stdout,
+                        stderr=stderr,
+                        preexec_fn=preexec,
+                    )
+
+                    mid_batches: list[RawSampleBatch] = []
+                    if guard_check_s is not None and guard_check_s > 0.0 and cg_wire_path is not None:
+                        try:
+                            proc.wait(timeout=guard_check_s)
+                        except subprocess.TimeoutExpired:
+                            # Single 250ms rate check trips the daemon's 100k/s perf guard early
+                            # if the target itself is a high-rate ping-pong workload.
+                            mid_batches.append(stamp("guard-check", "GUARD_CHECK"))
+                            proc.wait()
+                    else:
                         proc.wait()
-                else:
-                    proc.wait()
 
-                exit_code = int(proc.returncode or 0)
-                exit_batch = stamp("target-exit", "TARGET_EXIT")
+                    exit_code = int(proc.returncode or 0)
+                    exit_batch = stamp("target-exit", "TARGET_EXIT")
 
-                post_batch: RawSampleBatch | None = None
-                if post_s > 0.0:
-                    time.sleep(post_s)
-                    post_batch = stamp("recovery-end", "RECOVERY_END")
+                    post_batch: RawSampleBatch | None = None
+                    if post_s > 0.0:
+                        time.sleep(post_s)
+                        post_batch = stamp("recovery-end", "RECOVERY_END")
 
-                client.stop_capture(rid)
+                    client.stop_capture(rid)
 
-            pre_metrics = (
-                extract_slice_metrics(pre_batch, spawn_batch, smap, subtract_target=False)
-                if pre_batch is not None
-                else None
-            )
-            during_metrics = extract_slice_metrics(
-                spawn_batch,
-                exit_batch,
-                smap,
-                subtract_target=True,
-                intermediate_batches=mid_batches,
-            )
-            post_metrics = (
-                extract_slice_metrics(exit_batch, post_batch, smap, subtract_target=False)
-                if post_batch is not None
-                else None
-            )
+                    pre_metrics = (
+                        extract_slice_metrics(pre_batch, spawn_batch, smap, subtract_target=False)
+                        if pre_batch is not None
+                        else None
+                    )
+                    during_metrics = extract_slice_metrics(
+                        spawn_batch,
+                        exit_batch,
+                        smap,
+                        subtract_target=True,
+                        intermediate_batches=mid_batches,
+                    )
+                    post_metrics = (
+                        extract_slice_metrics(exit_batch, post_batch, smap, subtract_target=False)
+                        if post_batch is not None
+                        else None
+                    )
 
             pre_slice = (
                 BackgroundSlice(
@@ -540,6 +822,23 @@ class ImpactRunner:
                 target_counters["rest_cpu_frac"] = during_metrics.rest_cpu_frac
             if during_metrics.cstate_usage_s is not None:
                 target_counters["sys_cstate_usage_s"] = during_metrics.cstate_usage_s
+            if during_metrics.gpu_w is not None:
+                target_counters["gpu_w"] = during_metrics.gpu_w
+            if during_metrics.ane_w is not None:
+                target_counters["ane_w"] = during_metrics.ane_w
+            if pre_metrics is not None and post_metrics is not None:
+                # Horizon net energy impact across [TARGET_SPAWN, RECOVERY_END] against
+                # the pre-run baseline rate: captures negative energy impact when a target
+                # accelerates a finite neighbor into early completion + deeper idle.
+                horizon_s = during_metrics.duration_s + post_metrics.duration_s
+                horizon_actual_j = (
+                    during_metrics.pkg_w * during_metrics.duration_s
+                    + post_metrics.pkg_w * post_metrics.duration_s
+                )
+                target_counters["horizon_duration_s"] = horizon_s
+                target_counters["horizon_impact_j"] = (
+                    horizon_actual_j - pre_metrics.pkg_w * horizon_s
+                )
 
             wrap_disc = (
                 during_metrics.wrap_discontinuous
@@ -679,86 +978,147 @@ def calibrate_host(
             cg_wire_path = str(transient_cg)
 
     batches: dict[int, RawSampleBatch] = {}
+    batch_order: list[int] = []
 
     def on_raw_batch(batch: RawSampleBatch) -> None:
         batches[batch.batch_sequence_no] = batch
+        batch_order.append(batch.batch_sequence_no)
 
     points: list[CalibrationPoint] = []
     ctx = multiprocessing.get_context("fork" if hasattr(os, "fork") else "spawn")
 
     try:
         with WattchClient(socket_path, client_name="wattch-impact-calibrate") as client:
-            try:
-                ack = client.start_capture(
+            static_smap = SourceMap.from_sources(
+                client.sources, package_source_path=package_source_path, n_cpus=n_cpus
+            )
+            if static_smap.is_interval_power:
+                period_ns = static_smap.pkg_energy.nominal_period_ns or 500_000_000
+                poll_ms = max(100, min(250, int(period_ns // 2_000_000)))
+                tail_s = min(1.5, max(0.3, (period_ns / 1e9) * 1.15))
+                client.start_capture(
                     rid,
-                    interval_ms=0,
-                    event_reads=True,
-                    cgroup_path=cg_wire_path,
+                    interval_ms=poll_ms,
+                    event_reads=False,
+                    cgroup_path=None,
                     on_raw_batch=on_raw_batch,
                 )
-            except Exception:
-                if cg_wire_path is not None and cgroup_path is None:
-                    cg_wire_path = None
+                smap = static_smap
+                intervals: list[tuple[str, int, int, _DarwinOsSnap | None, _DarwinOsSnap | None]] = []
+                for idx, (label, n_workers, wake_hz, duty_frac) in enumerate(sched):
+                    workers: list[multiprocessing.Process] = []
+                    total_w_s = settle_s + point_duration_s + 0.35
+                    for _ in range(n_workers):
+                        p = ctx.Process(
+                            target=_calibration_worker,
+                            args=(wake_hz, duty_frac, total_w_s),
+                        )
+                        p.start()
+                        workers.append(p)
+                    try:
+                        if settle_s > 0.0:
+                            time.sleep(settle_s)
+                        os0 = _snapshot_darwin_os()
+                        t0_ns = client.record_event(rid, f"cal-{idx}-start", "CAL_POINT_START").event.monotonic_ns
+                        time.sleep(point_duration_s)
+                        os1 = _snapshot_darwin_os()
+                        t1_ns = client.record_event(rid, f"cal-{idx}-end", "CAL_POINT_END").event.monotonic_ns
+                    finally:
+                        for p in workers:
+                            p.join(timeout=2.0)
+                            if p.is_alive():
+                                p.terminate()
+                                p.join(timeout=1.0)
+                    intervals.append((label, t0_ns, t1_ns, os0, os1))
+
+                time.sleep(tail_s)
+                client.stop_capture(rid)
+                ordered = [batches[seq] for seq in batch_order]
+                for label, t0_ns, t1_ns, os0, os1 in intervals:
+                    sl = extract_interval_slice_metrics(
+                        ordered, t0_ns, t1_ns, smap, os0=os0, os1=os1, subtract_target=False
+                    )
+                    pt = CalibrationPoint(
+                        wake_s=sl.sys_wake_s,
+                        pkg_w=sl.pkg_w,
+                        cpu_frac=sl.sys_cpu_frac,
+                        label=label,
+                    )
+                    points.append(pt)
+                    if progress_cb is not None:
+                        progress_cb(pt)
+            else:
+                try:
                     ack = client.start_capture(
                         rid,
                         interval_ms=0,
                         event_reads=True,
-                        cgroup_path=None,
+                        cgroup_path=cg_wire_path,
                         on_raw_batch=on_raw_batch,
                     )
-                else:
-                    raise
+                except Exception:
+                    if cg_wire_path is not None and cgroup_path is None:
+                        cg_wire_path = None
+                        ack = client.start_capture(
+                            rid,
+                            interval_ms=0,
+                            event_reads=True,
+                            cgroup_path=None,
+                            on_raw_batch=on_raw_batch,
+                        )
+                    else:
+                        raise
 
-            if not ack.event_reads:
-                raise RuntimeError("daemon did not grant milestone event_reads")
+                if not ack.event_reads:
+                    raise RuntimeError("daemon did not grant milestone event_reads")
 
-            smap = SourceMap.from_sources(
-                client.sources, package_source_path=package_source_path, n_cpus=n_cpus
-            )
-
-            def stamp(event_id: str, kind: str) -> RawSampleBatch:
-                ev_ack = client.record_event(rid, event_id, kind)
-                if ev_ack.event.read is None:
-                    raise RuntimeError(f"missing EventRead on {kind}")
-                return batches[ev_ack.event.read.batch_sequence_no]
-
-            for idx, (label, n_workers, wake_hz, duty_frac) in enumerate(sched):
-                workers: list[multiprocessing.Process] = []
-                total_w_s = settle_s + point_duration_s + 0.35
-                for _ in range(n_workers):
-                    p = ctx.Process(
-                        target=_calibration_worker,
-                        args=(wake_hz, duty_frac, total_w_s),
-                    )
-                    p.start()
-                    workers.append(p)
-                try:
-                    if settle_s > 0.0:
-                        time.sleep(settle_s)
-                    b0 = stamp(f"cal-{idx}-start", "CAL_POINT_START")
-                    time.sleep(point_duration_s)
-                    b1 = stamp(f"cal-{idx}-end", "CAL_POINT_END")
-                finally:
-                    for p in workers:
-                        p.join(timeout=2.0)
-                        if p.is_alive():
-                            p.terminate()
-                            p.join(timeout=1.0)
-
-                sl = extract_slice_metrics(b0, b1, smap, subtract_target=False)
-                if sl.wrap_discontinuous:
-                    continue
-                pt = CalibrationPoint(
-                    wake_s=sl.sys_wake_s,
-                    pkg_w=sl.pkg_w,
-                    cpu_frac=sl.sys_cpu_frac,
-                    label=label,
+                smap = SourceMap.from_sources(
+                    client.sources, package_source_path=package_source_path, n_cpus=n_cpus
                 )
-                points.append(pt)
-                if progress_cb is not None:
-                    progress_cb(pt)
 
-            client.stop_capture(rid)
+                def stamp(event_id: str, kind: str) -> RawSampleBatch:
+                    ev_ack = client.record_event(rid, event_id, kind)
+                    if ev_ack.event.read is None:
+                        raise RuntimeError(f"missing EventRead on {kind}")
+                    return batches[ev_ack.event.read.batch_sequence_no]
+
+                for idx, (label, n_workers, wake_hz, duty_frac) in enumerate(sched):
+                    workers = []
+                    total_w_s = settle_s + point_duration_s + 0.35
+                    for _ in range(n_workers):
+                        p = ctx.Process(
+                            target=_calibration_worker,
+                            args=(wake_hz, duty_frac, total_w_s),
+                        )
+                        p.start()
+                        workers.append(p)
+                    try:
+                        if settle_s > 0.0:
+                            time.sleep(settle_s)
+                        b0 = stamp(f"cal-{idx}-start", "CAL_POINT_START")
+                        time.sleep(point_duration_s)
+                        b1 = stamp(f"cal-{idx}-end", "CAL_POINT_END")
+                    finally:
+                        for p in workers:
+                            p.join(timeout=2.0)
+                            if p.is_alive():
+                                p.terminate()
+                                p.join(timeout=1.0)
+
+                    sl = extract_slice_metrics(b0, b1, smap, subtract_target=False)
+                    if sl.wrap_discontinuous:
+                        continue
+                    pt = CalibrationPoint(
+                        wake_s=sl.sys_wake_s,
+                        pkg_w=sl.pkg_w,
+                        cpu_frac=sl.sys_cpu_frac,
+                        label=label,
+                    )
+                    points.append(pt)
+                    if progress_cb is not None:
+                        progress_cb(pt)
+
+                client.stop_capture(rid)
     finally:
         _cleanup_transient_cgroup(transient_cg)
 

@@ -99,6 +99,12 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Seconds after spawn for one high-switch-rate ceiling check (0 to disable).",
     )
     run.add_argument(
+        "--anchor-gap-tol",
+        type=float,
+        default=None,
+        help="Optional pre/post anchor gap tolerance in Watts (default: auto-scaled from model LOO noise).",
+    )
+    run.add_argument(
         "--output",
         type=Path,
         default=None,
@@ -159,7 +165,7 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("run requires a target command (e.g. `wattch-impact run -- sleep 1`)")
 
         model = LocalKnnBackgroundModel.load(args.model) if args.model is not None else None
-        estimator = ImpactEstimator(model=model)
+        estimator = ImpactEstimator(model=model, anchor_gap_tol_w=args.anchor_gap_tol)
         runner = ImpactRunner(socket_path=args.socket, estimator=estimator)
 
         import subprocess

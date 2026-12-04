@@ -27,12 +27,12 @@ class ImpactEstimator:
     def __init__(
         self,
         model: LocalKnnBackgroundModel | None = None,
-        anchor_gap_tol_w: float = 0.50,
+        anchor_gap_tol_w: float | None = 0.50,
         divergence_tol_w: float = 0.75,
         repeat_noise_floor_w: float = 0.07,
     ) -> None:
         self.model = model
-        self.anchor_gap_tol_w = float(anchor_gap_tol_w)
+        self.anchor_gap_tol_w = None if anchor_gap_tol_w is None else float(anchor_gap_tol_w)
         self.divergence_tol_w = float(divergence_tol_w)
         self.repeat_noise_floor_w = float(repeat_noise_floor_w)
 
@@ -83,6 +83,16 @@ class ImpactEstimator:
         in_range = False
         model_digest = self.model.model_digest if (self.model and self.model.is_fitted) else "uncalibrated"
 
+        eff_anchor_tol_w = (
+            self.anchor_gap_tol_w
+            if self.anchor_gap_tol_w is not None
+            else max(
+                0.50,
+                1.0 * (self.model.loo_med_ae_w or 0.50) if self.model is not None else 0.50,
+            )
+        )
+        explained_shift_w = 0.0
+
         if self.model is None or not self.model.is_fitted:
             reasons.append("model_uncalibrated")
             drift_pair = level_pair
@@ -93,12 +103,19 @@ class ImpactEstimator:
             in_range = pred_during.in_range
 
             anchors: list[float] = []
+            anchor_preds: list[float] = []
             if obs.pre is not None:
                 p_pre = self.model.predict(obs.pre.rest)
                 anchors.append(obs.pre.pkg_w - p_pre.predicted_w)
+                anchor_preds.append(p_pre.predicted_w)
             if obs.post is not None:
                 p_post = self.model.predict(obs.post.rest)
                 anchors.append(obs.post.pkg_w - p_post.predicted_w)
+                anchor_preds.append(p_post.predicted_w)
+
+            if anchor_preds:
+                mean_anchor_pred = sum(anchor_preds) / len(anchor_preds)
+                explained_shift_w = abs(pred_during.predicted_w - mean_anchor_pred)
 
             if len(anchors) == 2:
                 anchor_w = 0.5 * (anchors[0] + anchors[1])
@@ -110,7 +127,7 @@ class ImpactEstimator:
                 anchor_w = 0.0
                 reasons.append("unanchored_model_only")
 
-            if model_anchor_gap_w is not None and model_anchor_gap_w > self.anchor_gap_tol_w:
+            if model_anchor_gap_w is not None and model_anchor_gap_w > eff_anchor_tol_w:
                 reasons.append("anchor_gap_exceeded")
 
             if not in_range:
@@ -161,7 +178,14 @@ class ImpactEstimator:
             and drift_pair.impact_w is not None
             and abs(drift_pair.impact_w - level_pair.impact_w) > self.divergence_tol_w
         ):
-            reasons.append("level_drift_divergence")
+            div_w = abs(drift_pair.impact_w - level_pair.impact_w)
+            # Only degrade when the divergence is NOT explained by a commensurate modeled
+            # rest-of-system shift with an intact pre/post anchor.
+            anchor_ok = (
+                model_anchor_gap_w is None or model_anchor_gap_w <= eff_anchor_tol_w
+            )
+            if not (in_range and anchor_ok and explained_shift_w >= 0.5 * div_w):
+                reasons.append("level_drift_divergence")
 
         if level_pair.impact_w is None and drift_pair.impact_w is None:
             invalid = True
