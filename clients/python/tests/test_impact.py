@@ -442,3 +442,112 @@ def test_interval_average_overlap_integration():
     )
     assert abs(sl.pkg_w - 8.0) < 1e-6
     assert sl.gpu_w is not None and abs(sl.gpu_w - 1.0) < 1e-6
+
+
+def test_cli_status_budget_and_abba_compare(tmp_path, capsys):
+    import json
+    import sys
+    import time
+
+    from conftest import FakeDaemon
+    from pywattch.impact import cli as impact_cli
+
+    descriptors = [
+        {
+            "local_source_id": 1,
+            "source_uid": "fake://n/cpu/package/0/energy",
+            "node_id": "fake-node",
+            "backend": "fake",
+            "kind": "CPU_PACKAGE_ENERGY",
+            "unit": "MICROJOULE",
+            "temporality": "CUMULATIVE",
+            "evidence_class": "RAW_HARDWARE_COUNTER",
+            "source_path": "cpu/package/0/energy",
+            "clock_domain": "monotonic",
+            "sampling_mode": "POLLING",
+            "max_value": 1e12,
+            "labels": {},
+        },
+    ]
+    t0 = time.monotonic()
+    state = {"e_uj": 0.0, "last_t": t0}
+
+    def value_fn(tick: int):
+        now = time.monotonic()
+        dt = max(0.0, now - state["last_t"])
+        # During window (every 4th tick in each capture), add +5 W over 10 W baseline
+        phase = tick % 5
+        power_w = 15.0 if phase == 3 else 10.0
+        state["e_uj"] += power_w * dt * 1e6
+        state["last_t"] = now
+        return [(1, {"type": "f64", "value": state["e_uj"]})]
+
+    model_path = tmp_path / "host_model.json"
+    LocalKnnBackgroundModel(k=5).fit(_calibration_bank()).save(model_path)
+
+    daemon = FakeDaemon(descriptors=descriptors, value_fn=value_fn)
+    try:
+        # 1. status subcommand (JSON)
+        rc = impact_cli.main(["--socket", daemon.socket_path, "status", "--model", str(model_path)])
+        assert rc == 0
+        st = json.loads(capsys.readouterr().out)
+        assert st["schema_version"] == 1
+        assert st["daemon"]["connected"] is True
+        assert st["model"]["exists"] is True
+
+        # 2. run with --budget-j (exceeded -> exit 1) & --format text
+        rc_over = impact_cli.main(
+            [
+                "--socket",
+                daemon.socket_path,
+                "run",
+                "--no-model",
+                "--pre-s",
+                "0.05",
+                "--post-s",
+                "0.05",
+                "--guard-check-s",
+                "0",
+                "--budget-j",
+                "0.01",
+                "--format",
+                "text",
+                "--",
+                sys.executable,
+                "-c",
+                "import time; time.sleep(0.08)",
+            ]
+        )
+        assert rc_over == 1
+        txt = capsys.readouterr().out
+        assert "OVER BUDGET" in txt
+        assert "level (A):" in txt
+
+        # 3. compare ABBA subcommand (4 runs: a, b, b, a)
+        rc_cmp = impact_cli.main(
+            [
+                "--socket",
+                daemon.socket_path,
+                "compare",
+                "--no-model",
+                "--repeats",
+                "1",
+                "--pre-s",
+                "0.04",
+                "--post-s",
+                "0.04",
+                "--cmd-a",
+                f"{sys.executable} -c 'import time; time.sleep(0.05)'",
+                "--cmd-b",
+                f"{sys.executable} -c 'import time; time.sleep(0.05)'",
+            ]
+        )
+        assert rc_cmp == 0
+        cmp_out = json.loads(capsys.readouterr().out)
+        assert cmp_out["schema_version"] == 1
+        assert cmp_out["design"] == "ABBA"
+        assert [r["arm"] for r in cmp_out["runs"]] == ["a", "b", "b", "a"]
+        assert cmp_out["summary"]["a"]["count"] == 2
+        assert cmp_out["summary"]["b"]["count"] == 2
+    finally:
+        daemon.close()
