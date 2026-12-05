@@ -11,7 +11,7 @@ from .schema import (
     ValidityStatus,
 )
 
-ESTIMATOR_VERSION = "0.4.1-alpha"
+ESTIMATOR_VERSION = "0.4.2-alpha"
 DEFAULT_CLAIM_WORDING = (
     "Measured whole-package energy impact (measured boundary minus estimated "
     "rest-of-system counterfactual baseline); not the target's private energy."
@@ -31,12 +31,14 @@ class ImpactEstimator:
         divergence_tol_w: float = 0.75,
         repeat_noise_floor_w: float = 0.07,
         divergence_sigma: float = 2.0,
+        max_local_std_w: float | None = 5.0,
     ) -> None:
         self.model = model
         self.anchor_gap_tol_w = None if anchor_gap_tol_w is None else float(anchor_gap_tol_w)
         self.divergence_tol_w = float(divergence_tol_w)
         self.repeat_noise_floor_w = float(repeat_noise_floor_w)
         self.divergence_sigma = float(divergence_sigma)
+        self.max_local_std_w = None if max_local_std_w is None else float(max_local_std_w)
 
     def _has_required_features(self, obs: RunObservation) -> bool:
         if self.model is None:
@@ -159,7 +161,14 @@ class ImpactEstimator:
                 # target's own power away as background.
                 reasons.append("target_not_isolated")
 
-            if not (in_range and anchors_in_range and obs.target_isolated):
+            high_var = (self.max_local_std_w is not None) and (model_unc_w > self.max_local_std_w)
+            if high_var:
+                # Local calibration neighborhood has high residual spread (e.g., HWP frequency
+                # multistability / 2D `(wake_s, cpu_frac)` degeneracy); abstain rather than emit
+                # an ungrounded counterfactual estimate.
+                reasons.append("calibration_high_variance")
+
+            if not (in_range and anchors_in_range and obs.target_isolated) or high_var:
                 # Fallback to level-only baseline when available, never silently extrapolate
                 if level_base_w is not None:
                     fb_imp_w = obs.target_pkg_w - level_base_w
@@ -173,9 +182,9 @@ class ImpactEstimator:
                         impact_j=fb_imp_w * obs.target_duration_s,
                         uncertainty_w=fb_unc_w,
                     )
-                elif not obs.target_isolated:
-                    # Without an anchor AND without target isolation, there is no valid baseline:
-                    # predicting on contaminated `during_rest` would explain the target away.
+                elif (not obs.target_isolated) or high_var:
+                    # Without an anchor AND without target isolation or local calibration support,
+                    # abstain rather than returning an ungrounded model prediction.
                     drift_pair = EstimatePair(None, None, None, None)
                 else:
                     # No anchor available: still surface model output with OOD flag & wide uncertainty

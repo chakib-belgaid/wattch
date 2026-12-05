@@ -14,6 +14,7 @@ import resource
 import select
 import subprocess
 import sys
+import threading
 import time
 import uuid
 from dataclasses import dataclass
@@ -321,11 +322,13 @@ def extract_slice_metrics(
 
     rest_wake_s = max(0.0, sys_wake_s - tgt_wake_s) if subtract_target else sys_wake_s
 
-    # Same-kind clock-measured CPU time: prefer `/proc/schedstat` (`rq_cpu_time`,
-    # nanosecond `sched_clock`, immune to 250 Hz tick aliasing), falling back to
-    # root cgroup `system/cpu/usage_ns` only when `schedstat` is unavailable.
+    # Exact clock-measured CPU time: prefer root cgroup `system/cpu/usage_ns`
+    # (same kernel `rstat` accounting as `cgroup/cpu/usage_ns`, zero tick aliasing,
+    # and immune to `/proc/schedstat`'s unbounded context-switch flush lag on
+    # non-yielding busy cores—up to 50% under-reporting in Exp 19). Fall back to
+    # `/proc/schedstat` only when `system/cpu/usage_ns` is unavailable.
     sys_cpu_frac: float | None = None
-    for sys_cpu_desc in (smap.schedstat_cpu_ns, smap.sys_cpu_usage_ns):
+    for sys_cpu_desc in (smap.sys_cpu_usage_ns, smap.schedstat_cpu_ns):
         if sys_cpu_desc is None:
             continue
         sc0 = m0.get(sys_cpu_desc.local_source_id)
@@ -543,6 +546,111 @@ class ImpactRunResult:
     pre_metrics: SliceMetrics | None
     during_metrics: SliceMetrics
     post_metrics: SliceMetrics | None
+
+
+class _EventProcessWaiter:
+    """Event-driven process waiter avoiding CPython's 20 Hz `Popen.wait(timeout)` sleep loop.
+
+    On POSIX, CPython's `subprocess.Popen._wait(timeout)` polls `waitpid(WNOHANG)` at
+    20 Hz (`time.sleep(0.05)`), adding +28/s CPU 0 LOC timer interrupts and +0.087-0.106 W
+    idle tax on bare-metal Rocket Lake (Exp 19 diagnostic). This waiter uses Linux
+    `os.pidfd_open` + `select.poll()` (single kernel wait per deadline) and falls back
+    to a blocking waiter thread + futex `threading.Event.wait` where `pidfd_open` is
+    unavailable, incurring zero polling wakeups in both paths.
+    """
+
+    def __init__(self, proc: subprocess.Popen[bytes] | subprocess.Popen[str]) -> None:
+        self._proc = proc
+        self._pidfd: int | None = None
+        self._poller: select.poll | None = None
+        self._done: threading.Event | None = None
+        self._thread: threading.Thread | None = None
+        self.backend: str = "blocking"
+
+        if proc.poll() is not None:
+            return
+
+        pidfd_open = getattr(os, "pidfd_open", None)
+        poll_ctor = getattr(select, "poll", None)
+        if pidfd_open is not None and poll_ctor is not None:
+            try:
+                fd = int(pidfd_open(proc.pid, 0))
+            except OSError:
+                fd = None
+            if fd is not None:
+                try:
+                    poller = poll_ctor()
+                    poller.register(fd, select.POLLIN)
+                except Exception:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+                    raise
+                self._pidfd = fd
+                self._poller = poller
+                self.backend = "pidfd_poll"
+                return
+
+        if proc.poll() is not None:
+            return
+
+        done = threading.Event()
+        self._done = done
+
+        def _reaper() -> None:
+            try:
+                proc.wait()
+            finally:
+                done.set()
+
+        t = threading.Thread(target=_reaper, name="wattch-proc-wait", daemon=True)
+        t.start()
+        self._thread = t
+        self.backend = "thread_event"
+
+    def wait_slice(self, timeout_s: float) -> bool:
+        """Wait up to `timeout_s` for process exit; return True iff the process has exited."""
+        if self._proc.poll() is not None:
+            return True
+        if self._poller is not None:
+            timeout_ms = max(1, int(math.ceil(timeout_s * 1000.0)))
+            events = self._poller.poll(timeout_ms)
+            if events:
+                self._proc.wait()
+                return True
+            return self._proc.poll() is not None
+        if self._done is not None:
+            exited = self._done.wait(timeout=max(0.0, timeout_s))
+            if exited:
+                self._proc.wait()
+                return True
+            return False
+        self._proc.wait()
+        return True
+
+    def wait_exit(self) -> int:
+        """Block cleanly until the process exits and return its exit code."""
+        if self._done is not None:
+            self._done.wait()
+        return int(self._proc.wait() or 0)
+
+    def close(self) -> None:
+        if self._pidfd is not None:
+            try:
+                os.close(self._pidfd)
+            except OSError:
+                pass
+            self._pidfd = None
+            self._poller = None
+        if self._thread is not None and self._proc.poll() is not None:
+            self._thread.join(timeout=1.0)
+
+    def __enter__(self) -> _EventProcessWaiter:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
 
 
 class ImpactRunner:
@@ -778,18 +886,15 @@ class ImpactRunner:
                             if smap.high_switch_rate is not None
                             else None
                         )
-                        while True:
-                            try:
-                                proc.wait(timeout=wait_s)
-                                break
-                            except subprocess.TimeoutExpired:
+                        with _EventProcessWaiter(proc) as waiter:
+                            while not waiter.wait_slice(wait_s):
                                 check_idx += 1
                                 mb = stamp(f"guard-check-{check_idx}", "GUARD_CHECK")
                                 mid_batches.append(mb)
                                 if hid is not None:
                                     hs = _sample_by_id(mb).get(hid)
                                     if hs is not None and hs.numeric_value >= 1.0:
-                                        proc.wait()
+                                        waiter.wait_exit()
                                         break
                                 wait_s = min(2.0, wait_s * 2.0)
                     else:

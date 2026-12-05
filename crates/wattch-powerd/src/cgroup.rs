@@ -19,7 +19,6 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-#[cfg(target_os = "linux")]
 use std::time::Instant;
 #[cfg(target_os = "linux")]
 use tracing::{info, warn};
@@ -28,6 +27,10 @@ use wattch_core::{
 };
 use wattch_daemon::SampleBackend;
 
+/// Total system context-switch rate ceiling (`ctxt/s` from `/proc/stat`, falling
+/// back to filtered voluntary switches only when `/proc/stat` is unavailable).
+/// Kernel `sched_switch` tracepoint cost scales with *total* switches, so the
+/// ceiling guards total switches rather than only filtered voluntary switches.
 pub const DEFAULT_SWITCH_RATE_CEILING_HZ: f64 = 100_000.0;
 
 const SRC_CGROUP_CPU_NS: u32 = 1;
@@ -71,12 +74,19 @@ enum ActiveSwitchBackend {
     Perf(linux_perf::PerfSwitchPair),
 }
 
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SwitchRateSource {
+    ProcStatCtxt,
+    PerfVoluntary,
+}
+
 struct ActiveCgroup {
     path: PathBuf,
     descriptors: Vec<SourceDescriptor>,
     switch_backend: ActiveSwitchBackend,
     #[cfg(target_os = "linux")]
-    last_sys_switches: Option<(Instant, u64)>,
+    last_sys_switches: Option<(SwitchRateSource, Instant, u64)>,
     high_switch_rate: bool,
 }
 
@@ -304,25 +314,70 @@ impl SampleBackend for CgroupTelemetryBackend {
             }
             #[cfg(target_os = "linux")]
             ActiveSwitchBackend::Perf(perf) => {
-                let vals = perf.read();
-                if let Some((_, sys_sw)) = vals {
-                    if let Some((prev_t, prev_sys)) = active.last_sys_switches {
-                        let dt = now.duration_since(prev_t).as_secs_f64();
-                        if dt > 0.05 && sys_sw >= prev_sys {
-                            let rate = (sys_sw - prev_sys) as f64 / dt;
-                            if rate > self.config.switch_rate_ceiling_hz {
-                                tripped_ceiling = true;
-                                warn!(
-                                    rate_hz = rate,
-                                    ceiling_hz = self.config.switch_rate_ceiling_hz,
-                                    "system switch rate exceeded ceiling; disabling perf sched_switch tracepoint to protect observer tax"
-                                );
-                            }
+                // Check total `/proc/stat` context-switch rate BEFORE reading perf fds:
+                // kernel `sched_switch` tracepoint overhead scales with total switches
+                // (including preemptions and short-lived threads), not only voluntary
+                // filtered switches (~0.47x on ping-pong).
+                if let Some(sys_total) = read_proc_stat_ctxt(&self.config.proc_root.join("stat")) {
+                    let prev = active
+                        .last_sys_switches
+                        .filter(|(src, _, _)| *src == SwitchRateSource::ProcStatCtxt)
+                        .map(|(_, t, sw)| (t, sw));
+                    if let Some(rate) = exceeds_switch_rate_ceiling(
+                        prev,
+                        now,
+                        sys_total,
+                        self.config.switch_rate_ceiling_hz,
+                    ) {
+                        tripped_ceiling = true;
+                        warn!(
+                            rate_hz = rate,
+                            ceiling_hz = self.config.switch_rate_ceiling_hz,
+                            counter = "proc_stat_ctxt",
+                            "system total switch rate exceeded ceiling; disabling perf sched_switch tracepoint to protect observer tax"
+                        );
+                    }
+                    if prev.map_or(true, |(t, _)| {
+                        now.saturating_duration_since(t).as_secs_f64() > 0.05
+                    }) {
+                        active.last_sys_switches =
+                            Some((SwitchRateSource::ProcStatCtxt, now, sys_total));
+                    }
+                    if tripped_ceiling {
+                        None
+                    } else {
+                        perf.read()
+                    }
+                } else {
+                    let vals = perf.read();
+                    if let Some((_, sys_sw)) = vals {
+                        let prev = active
+                            .last_sys_switches
+                            .filter(|(src, _, _)| *src == SwitchRateSource::PerfVoluntary)
+                            .map(|(_, t, sw)| (t, sw));
+                        if let Some(rate) = exceeds_switch_rate_ceiling(
+                            prev,
+                            now,
+                            sys_sw,
+                            self.config.switch_rate_ceiling_hz,
+                        ) {
+                            tripped_ceiling = true;
+                            warn!(
+                                rate_hz = rate,
+                                ceiling_hz = self.config.switch_rate_ceiling_hz,
+                                counter = "perf_voluntary",
+                                "system switch rate exceeded ceiling; disabling perf sched_switch tracepoint to protect observer tax"
+                            );
+                        }
+                        if prev.map_or(true, |(t, _)| {
+                            now.saturating_duration_since(t).as_secs_f64() > 0.05
+                        }) {
+                            active.last_sys_switches =
+                                Some((SwitchRateSource::PerfVoluntary, now, sys_sw));
                         }
                     }
-                    active.last_sys_switches = Some((now, sys_sw));
+                    vals
                 }
-                vals
             }
         };
 
@@ -385,6 +440,25 @@ pub fn read_proc_cgroup_voluntary_switches(cgroup_dir: &Path, proc_root: &Path) 
         }
     }
     Some(total)
+}
+
+pub fn exceeds_switch_rate_ceiling(
+    prev: Option<(Instant, u64)>,
+    now: Instant,
+    current_switches: u64,
+    ceiling_hz: f64,
+) -> Option<f64> {
+    let (prev_t, prev_sw) = prev?;
+    let dt = now.saturating_duration_since(prev_t).as_secs_f64();
+    if dt <= 0.05 || current_switches < prev_sw {
+        return None;
+    }
+    let rate = (current_switches - prev_sw) as f64 / dt;
+    if rate > ceiling_hz {
+        Some(rate)
+    } else {
+        None
+    }
 }
 
 pub fn read_proc_stat_ctxt(proc_stat: &Path) -> Option<u64> {
@@ -742,5 +816,55 @@ mod tests {
             Some(&RawValue::I64(42_000_000))
         );
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn switch_rate_ceiling_triggers_only_above_threshold_after_min_dt() {
+        use std::time::Duration;
+        let t0 = Instant::now();
+        // No previous sample -> never trips
+        assert_eq!(
+            exceeds_switch_rate_ceiling(None, t0, 500_000, DEFAULT_SWITCH_RATE_CEILING_HZ),
+            None
+        );
+        // Too short interval (<= 50 ms) -> ignored to prevent jitter trips
+        assert_eq!(
+            exceeds_switch_rate_ceiling(
+                Some((t0, 1_000)),
+                t0 + Duration::from_millis(20),
+                100_000,
+                DEFAULT_SWITCH_RATE_CEILING_HZ,
+            ),
+            None
+        );
+        // Below ceiling (50k/s over 0.5 s = 25k switches)
+        assert_eq!(
+            exceeds_switch_rate_ceiling(
+                Some((t0, 10_000)),
+                t0 + Duration::from_millis(500),
+                35_000,
+                DEFAULT_SWITCH_RATE_CEILING_HZ,
+            ),
+            None
+        );
+        // Above ceiling (250k/s over 0.5 s = 125k switches)
+        let rate = exceeds_switch_rate_ceiling(
+            Some((t0, 10_000)),
+            t0 + Duration::from_millis(500),
+            135_000,
+            DEFAULT_SWITCH_RATE_CEILING_HZ,
+        )
+        .expect("should trip above 100k/s");
+        assert!((rate - 250_000.0).abs() < 1.0);
+        // Non-monotonic counter -> ignored
+        assert_eq!(
+            exceeds_switch_rate_ceiling(
+                Some((t0, 50_000)),
+                t0 + Duration::from_millis(500),
+                10_000,
+                DEFAULT_SWITCH_RATE_CEILING_HZ,
+            ),
+            None
+        );
     }
 }

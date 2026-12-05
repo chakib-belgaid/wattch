@@ -967,7 +967,7 @@ def test_light_regime_isolated_from_multicore_turbo_cliff():
     assert abs(rec.drift_adjusted.impact_w - 0.10) < 0.40
 
 
-def test_extract_slice_metrics_uses_schedstat_and_falls_back_to_sys_cpu_usage_ns():
+def test_extract_slice_metrics_prefers_sys_cpu_usage_ns_and_falls_back_to_schedstat():
     from pywattch._messages import RawSample, RawSampleBatch
     from pywattch.impact.runner import SourceMap, extract_slice_metrics
 
@@ -977,8 +977,9 @@ def test_extract_slice_metrics_uses_schedstat_and_falls_back_to_sys_cpu_usage_ns
     tgt_cg = _cumulative_desc(4, "cgroup/cpu/usage_ns", "NANOSECOND")
     sys_sw = _cumulative_desc(5, "system/scheduler/voluntary_switches")
 
-    # 1. When both schedstat and root cgroup cpu.stat are present, deterministically
-    #    use exact clock-measured schedstat regardless of switch rate / burst duration.
+    # 1. When both root cgroup cpu.stat (`system/cpu/usage_ns`) and schedstat are present,
+    #    prefer exact `system/cpu/usage_ns` (matches `cgroup/cpu/usage_ns` rstat accounting
+    #    and avoids `/proc/schedstat` context-switch flush lag up to 50%).
     smap_both = SourceMap.from_sources([pkg, sched, sys_cg, tgt_cg, sys_sw], n_cpus=16)
     b0 = RawSampleBatch(
         "r",
@@ -998,26 +999,25 @@ def test_extract_slice_metrics_uses_schedstat_and_falls_back_to_sys_cpu_usage_ns
         1,
         (
             RawSample(1, 1, 1_000_000_000, 101_000_000),
-            RawSample(2, 1, 1_000_000_000, 12_500_000_000),  # 2.5 cores via schedstat
-            RawSample(3, 1, 1_000_000_000, 15_000_000_000),  # 5.0 cores via root cpu.stat
+            RawSample(2, 1, 1_000_000_000, 12_500_000_000),  # 2.5 cores via lagged schedstat
+            RawSample(3, 1, 1_000_000_000, 15_000_000_000),  # 5.0 cores via exact root cpu.stat
             RawSample(4, 1, 1_000_000_000, 2_000_000_000),   # 1.0 core target
             RawSample(5, 1, 1_000_000_000, 200),             # low switches/s (long burst)
         ),
     )
     sl_both = extract_slice_metrics(b0, b1, smap_both, subtract_target=True)
-    assert sl_both.sys_cpu_frac is not None and abs(sl_both.sys_cpu_frac - 2.5 / 16.0) < 1e-6
-    assert sl_both.rest_cpu_frac is not None and abs(sl_both.rest_cpu_frac - 1.5 / 16.0) < 1e-6
+    assert sl_both.sys_cpu_frac is not None and abs(sl_both.sys_cpu_frac - 5.0 / 16.0) < 1e-6
+    assert sl_both.rest_cpu_frac is not None and abs(sl_both.rest_cpu_frac - 4.0 / 16.0) < 1e-6
 
-    # 2. When schedstat is unavailable (e.g. CONFIG_SCHEDSTATS=n or zeroed rq_cpu_time),
-    #    fall back cleanly to root cgroup `system/cpu/usage_ns`.
-    smap_fallback = SourceMap.from_sources([pkg, sys_cg, tgt_cg], n_cpus=16)
+    # 2. When `system/cpu/usage_ns` is unavailable, fall back cleanly to `/proc/schedstat`.
+    smap_fallback = SourceMap.from_sources([pkg, sched, tgt_cg], n_cpus=16)
     b0_fb = RawSampleBatch(
         "r",
         "n",
         0,
         (
             RawSample(1, 0, 0, 1_000_000),
-            RawSample(3, 0, 0, 10_000_000_000),
+            RawSample(2, 0, 0, 10_000_000_000),
             RawSample(4, 0, 0, 1_000_000_000),
         ),
     )
@@ -1027,10 +1027,76 @@ def test_extract_slice_metrics_uses_schedstat_and_falls_back_to_sys_cpu_usage_ns
         1,
         (
             RawSample(1, 1, 1_000_000_000, 101_000_000),
-            RawSample(3, 1, 1_000_000_000, 15_000_000_000),
+            RawSample(2, 1, 1_000_000_000, 12_500_000_000),
             RawSample(4, 1, 1_000_000_000, 2_000_000_000),
         ),
     )
     sl_fb = extract_slice_metrics(b0_fb, b1_fb, smap_fallback, subtract_target=True)
-    assert sl_fb.sys_cpu_frac is not None and abs(sl_fb.sys_cpu_frac - 5.0 / 16.0) < 1e-6
-    assert sl_fb.rest_cpu_frac is not None and abs(sl_fb.rest_cpu_frac - 4.0 / 16.0) < 1e-6
+    assert sl_fb.sys_cpu_frac is not None and abs(sl_fb.sys_cpu_frac - 2.5 / 16.0) < 1e-6
+    assert sl_fb.rest_cpu_frac is not None and abs(sl_fb.rest_cpu_frac - 1.5 / 16.0) < 1e-6
+
+
+def test_event_process_waiter_slices_and_reaps_cleanly():
+    import subprocess
+    import sys
+    from pywattch.impact.runner import _EventProcessWaiter
+
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(0.18)"])
+    with _EventProcessWaiter(proc) as waiter:
+        # First short slice times out before process finishes
+        assert waiter.wait_slice(0.03) is False
+        # Subsequent wait blocks cleanly until process exits
+        assert waiter.wait_exit() == 0
+    assert proc.returncode == 0
+
+
+def test_high_variance_calibration_regime_triggers_abstention_and_band_coverage():
+    # Construct calibration with stable light regime + degenerate 2D regime at cpu_frac=0.0625
+    pts = [
+        CalibrationPoint(wake_s=60.0, cpu_frac=0.0005, pkg_w=3.4, label="idle-1"),
+        CalibrationPoint(wake_s=65.0, cpu_frac=0.0006, pkg_w=3.45, label="idle-2"),
+        CalibrationPoint(wake_s=100.0, cpu_frac=0.001, pkg_w=3.6, label="wake-50"),
+        CalibrationPoint(wake_s=500.0, cpu_frac=0.003, pkg_w=9.0, label="wake-500"),
+        CalibrationPoint(wake_s=1200.0, cpu_frac=0.004, pkg_w=9.1, label="wake-1200"),
+        CalibrationPoint(wake_s=200.0, cpu_frac=0.010, pkg_w=4.8, label="cpu1-d15"),
+        CalibrationPoint(wake_s=200.0, cpu_frac=0.020, pkg_w=5.8, label="cpu1-d30"),
+        CalibrationPoint(wake_s=250.0, cpu_frac=0.031, pkg_w=7.2, label="cpu1-d50"),
+        # Degenerate pair at cpu_frac ~ 0.0625 (800 MHz vs 4775 MHz)
+        CalibrationPoint(wake_s=600.0, cpu_frac=0.063, pkg_w=9.5, label="cpu4-d25"),
+        CalibrationPoint(wake_s=500.0, cpu_frac=0.062, pkg_w=36.5, label="cpu2-d50"),
+        CalibrationPoint(wake_s=60.0, cpu_frac=0.0625, pkg_w=40.7, label="cpu1-d100"),
+        CalibrationPoint(wake_s=800.0, cpu_frac=0.125, pkg_w=52.0, label="cpu4-d50"),
+        CalibrationPoint(wake_s=60.0, cpu_frac=0.125, pkg_w=63.0, label="cpu2-d100"),
+    ]
+    model = LocalKnnBackgroundModel().fit(pts)
+    cov = {row["band"]: row for row in model.band_coverage(max_local_std_w=5.0)}
+    assert cov["idle_light"]["coverage"] == 1.0
+    assert cov["heavy_1c_2c"]["coverage"] is not None and cov["heavy_1c_2c"]["coverage"] < 1.0
+
+    est = ImpactEstimator(model=model, max_local_std_w=5.0)
+
+    # 1. Anchored query in degenerate region -> DEGRADED + fallback to Approach A level baseline
+    obs_anchored = RunObservation(
+        run_id="high-var-anchored",
+        target_duration_s=2.0,
+        target_pkg_w=42.0,
+        during_rest=RestFeatures(wake_s=550.0, cpu_frac=0.0625),
+        pre=BackgroundSlice(pkg_w=36.5, duration_s=2.0, rest=RestFeatures(wake_s=550.0, cpu_frac=0.0625)),
+        post=BackgroundSlice(pkg_w=36.5, duration_s=2.0, rest=RestFeatures(wake_s=550.0, cpu_frac=0.0625)),
+    )
+    rec_a = est.estimate(obs_anchored)
+    assert rec_a.validity == ValidityStatus.DEGRADED
+    assert "calibration_high_variance" in rec_a.reasons
+    assert rec_a.drift_adjusted.baseline_w == rec_a.level.baseline_w
+
+    # 2. Unanchored query in degenerate region -> abstain completely (no ungrounded prediction)
+    obs_unanchored = RunObservation(
+        run_id="high-var-unanchored",
+        target_duration_s=2.0,
+        target_pkg_w=42.0,
+        during_rest=RestFeatures(wake_s=550.0, cpu_frac=0.0625),
+    )
+    rec_u = est.estimate(obs_unanchored)
+    assert rec_u.validity == ValidityStatus.INVALID
+    assert "calibration_high_variance" in rec_u.reasons
+    assert rec_u.drift_adjusted.impact_w is None

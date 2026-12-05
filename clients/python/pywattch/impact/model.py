@@ -351,6 +351,65 @@ class LocalKnnBackgroundModel:
             neighbors_used=used,
         )
 
+    def band_coverage(
+        self,
+        max_local_std_w: float = 5.0,
+        bands: Sequence[tuple[str, float, float]] = (
+            ("idle_light", 0.0, 0.01),
+            ("moderate", 0.01, 0.05),
+            ("heavy_1c_2c", 0.05, 0.15),
+            ("multi_core", 0.15, math.inf),
+        ),
+    ) -> list[dict[str, Any]]:
+        """Report calibration support coverage per `cpu_frac` band at `max_local_std_w`.
+
+        Prevents high-variance abstention from silently hiding poor support in loaded regimes.
+        """
+        if not self.is_fitted:
+            raise UncalibratedModelError("LocalKnnBackgroundModel is not fitted")
+        out: list[dict[str, Any]] = []
+        for name, lo, hi in bands:
+            in_band = [
+                p
+                for p in self._points
+                if lo <= float(p.cpu_frac if p.cpu_frac is not None else 0.0) < hi
+            ]
+            range_pair = [lo, None if math.isinf(hi) else hi]
+            if not in_band:
+                out.append(
+                    {
+                        "band": name,
+                        "cpu_frac_range": range_pair,
+                        "n_points": 0,
+                        "n_supported": 0,
+                        "coverage": None,
+                        "max_local_std_w": None,
+                    }
+                )
+                continue
+            stds = [
+                self.predict(
+                    RestFeatures(
+                        wake_s=p.wake_s,
+                        cpu_frac=p.cpu_frac,
+                        active_cpus=p.active_cpus,
+                    )
+                ).local_std_w
+                for p in in_band
+            ]
+            supported = sum(1 for s in stds if s <= max_local_std_w)
+            out.append(
+                {
+                    "band": name,
+                    "cpu_frac_range": range_pair,
+                    "n_points": len(in_band),
+                    "n_supported": supported,
+                    "coverage": supported / len(in_band),
+                    "max_local_std_w": max(stds),
+                }
+            )
+        return out
+
     def _compute_digest(self) -> str:
         payload = {
             "algorithm": MODEL_ALGORITHM,
