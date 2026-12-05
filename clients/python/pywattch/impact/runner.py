@@ -322,13 +322,14 @@ def extract_slice_metrics(
 
     rest_wake_s = max(0.0, sys_wake_s - tgt_wake_s) if subtract_target else sys_wake_s
 
-    # Exact clock-measured CPU time: prefer root cgroup `system/cpu/usage_ns`
-    # (same kernel `rstat` accounting as `cgroup/cpu/usage_ns`, zero tick aliasing,
-    # and immune to `/proc/schedstat`'s unbounded context-switch flush lag on
-    # non-yielding busy cores—up to 50% under-reporting in Exp 19). Fall back to
-    # `/proc/schedstat` only when `system/cpu/usage_ns` is unavailable.
+    # Clock-measured CPU time: prefer `/proc/schedstat` (`rq_cpu_time`, nanosecond
+    # `sched_clock`, immune to periodic tick-aliasing). Root `/sys/fs/cgroup/cpu.stat`
+    # (`system/cpu/usage_ns`) uses `root_cgroup_cputime()` (`kcpustat`, tick-sampled,
+    # including IRQ/softirq — verified to alias 6.4x on periodic `wake-3000` in Exp 19),
+    # so it is kept strictly as fallback when `/proc/schedstat` is unavailable
+    # (note: `schedstat` has known flush lag on non-yielding 100%-busy cores).
     sys_cpu_frac: float | None = None
-    for sys_cpu_desc in (smap.sys_cpu_usage_ns, smap.schedstat_cpu_ns):
+    for sys_cpu_desc in (smap.schedstat_cpu_ns, smap.sys_cpu_usage_ns):
         if sys_cpu_desc is None:
             continue
         sc0 = m0.get(sys_cpu_desc.local_source_id)
@@ -546,6 +547,7 @@ class ImpactRunResult:
     pre_metrics: SliceMetrics | None
     during_metrics: SliceMetrics
     post_metrics: SliceMetrics | None
+    waiter_backend: str | None = None
 
 
 class _EventProcessWaiter:
@@ -595,12 +597,17 @@ class _EventProcessWaiter:
         if proc.poll() is not None:
             return
 
+        self._init_thread_fallback()
+
+    def _init_thread_fallback(self) -> None:
+        if self._done is not None:
+            return
         done = threading.Event()
         self._done = done
 
         def _reaper() -> None:
             try:
-                proc.wait()
+                self._proc.wait()
             finally:
                 done.set()
 
@@ -617,8 +624,24 @@ class _EventProcessWaiter:
             timeout_ms = max(1, int(math.ceil(timeout_s * 1000.0)))
             events = self._poller.poll(timeout_ms)
             if events:
-                self._proc.wait()
-                return True
+                mask = events[0][1]
+                if mask & (select.POLLERR | select.POLLNVAL):
+                    # Bad/error pidfd must NOT fall into a blocking proc.wait() that
+                    # would silently skip remaining guard checks while the child runs.
+                    if self._pidfd is not None:
+                        try:
+                            os.close(self._pidfd)
+                        except OSError:
+                            pass
+                        self._pidfd = None
+                    self._poller = None
+                    if self._proc.poll() is not None:
+                        return True
+                    self._init_thread_fallback()
+                    return False
+                if mask & (select.POLLIN | select.POLLHUP):
+                    self._proc.wait()
+                    return True
             return self._proc.poll() is not None
         if self._done is not None:
             exited = self._done.wait(timeout=max(0.0, timeout_s))
@@ -704,12 +727,14 @@ class ImpactRunner:
             batches[batch.batch_sequence_no] = batch
             batch_order.append(batch.batch_sequence_no)
 
+        waiter_backend: str | None = None
         try:
             with WattchClient(self.socket_path, client_name="wattch-impact") as client:
                 static_smap = SourceMap.from_sources(
                     client.sources, package_source_path=self.package_source_path
                 )
                 if static_smap.is_interval_power:
+                    waiter_backend = "blocking"
                     cg_wire_path = None
                     resolved_cg = None
                     period_ns = static_smap.pkg_energy.nominal_period_ns or 500_000_000
@@ -887,6 +912,7 @@ class ImpactRunner:
                             else None
                         )
                         with _EventProcessWaiter(proc) as waiter:
+                            waiter_backend = waiter.backend
                             while not waiter.wait_slice(wait_s):
                                 check_idx += 1
                                 mb = stamp(f"guard-check-{check_idx}", "GUARD_CHECK")
@@ -898,6 +924,7 @@ class ImpactRunner:
                                         break
                                 wait_s = min(2.0, wait_s * 2.0)
                     else:
+                        waiter_backend = "blocking"
                         proc.wait()
 
                     exit_code = int(proc.returncode or 0)
@@ -1020,6 +1047,7 @@ class ImpactRunner:
                 pre_metrics=pre_metrics,
                 during_metrics=during_metrics,
                 post_metrics=post_metrics,
+                waiter_backend=waiter_backend,
             )
         finally:
             _cleanup_transient_cgroup(transient_cg)
@@ -1386,7 +1414,10 @@ def calibrate_host(
                         _stop_calibration_workers(workers)
 
                     sl = extract_slice_metrics(b0, b1, smap, subtract_target=False)
-                    if sl.wrap_discontinuous:
+                    if sl.wrap_discontinuous or sl.high_switch_rate:
+                        # Skip discontinuous or guard-tripped calibration slices so
+                        # total `/proc/stat` `ctxt/s` is never mixed with filtered
+                        # voluntary switches under `wake_s`.
                         continue
                     pt = CalibrationPoint(
                         wake_s=sl.sys_wake_s,

@@ -230,7 +230,7 @@ class LocalKnnBackgroundModel:
         abs_err: list[float] = []
         nn_dists: list[float] = []
         for idx in range(len(self._points)):
-            pred, _std, ndist, _used = self._predict_std(
+            pred, _std, _tail, ndist, _used = self._predict_std(
                 self._x_std[idx], self._x_dist_std[idx], exclude_idx=idx
             )
             abs_err.append(abs(self._y[idx] - pred))
@@ -242,7 +242,7 @@ class LocalKnnBackgroundModel:
         x_reg: Sequence[float],
         x_dist: Sequence[float] | None = None,
         exclude_idx: int | None = None,
-    ) -> tuple[float, float, float, int]:
+    ) -> tuple[float, float, float, float, int]:
         q_dist = x_reg if x_dist is None else x_dist
         neighbors: list[tuple[float, int]] = []
         for i, xi in enumerate(self._x_dist_std):
@@ -319,7 +319,17 @@ class LocalKnnBackgroundModel:
             else 0.0
         )
         local_std = math.hypot(robust_sigma, local_loo)
-        return pred, local_std, nearest_dist, k_eff
+        # Worst-case residual among close neighbors (`d <= max(bandwidth, 1.15 * nearest_dist)`):
+        # catches `< 50%` multimodal HWP frequency splits at identical/near-identical features
+        # where weighted-median MAD stays near zero.
+        close_rad = max(self.bandwidth, nearest_dist * 1.15 + 1e-6)
+        close_res = [
+            abs_r
+            for (abs_r, _), (d, _) in zip(res_pairs, top)
+            if d <= close_rad
+        ]
+        local_tail = max(close_res) if close_res else 0.0
+        return pred, local_std, local_tail, nearest_dist, k_eff
 
     def predict(self, rest: RestFeatures) -> ModelPrediction:
         if not self.is_fitted:
@@ -341,7 +351,7 @@ class LocalKnnBackgroundModel:
         )
         x_reg = self._standardize(raw_reg)
         x_dist = self._standardize_dist(raw_dist)
-        pred, local_std, ndist, used = self._predict_std(x_reg, x_dist)
+        pred, local_std, local_tail, ndist, used = self._predict_std(x_reg, x_dist)
         return ModelPrediction(
             predicted_w=pred,
             local_std_w=local_std,
@@ -349,6 +359,7 @@ class LocalKnnBackgroundModel:
             ood_threshold=self.ood_threshold,
             in_range=(ndist <= self.ood_threshold),
             neighbors_used=used,
+            local_tail_w=local_tail,
         )
 
     def band_coverage(
@@ -361,20 +372,32 @@ class LocalKnnBackgroundModel:
             ("multi_core", 0.15, math.inf),
         ),
     ) -> list[dict[str, Any]]:
-        """Report calibration support coverage per `cpu_frac` band at `max_local_std_w`.
+        """Report leave-one-out calibration support coverage per `cpu_frac` band.
 
-        Prevents high-variance abstention from silently hiding poor support in loaded regimes.
+        Uses leave-one-out (`exclude_idx=i`) and checks `max(local_std_w, local_tail_w) <=
+        max_local_std_w` (matching `ImpactEstimator`'s abstention gate) so neither self-neighbor
+        optimism nor `< 50%` multimodal splits inflate reported coverage. Points with
+        `cpu_frac is None` are excluded rather than coerced to `0.0`.
         """
         if not self.is_fitted:
             raise UncalibratedModelError("LocalKnnBackgroundModel is not fitted")
+        loo_spreads: list[tuple[int, float, float]] = []
+        for idx, pt in enumerate(self._points):
+            if pt.cpu_frac is None:
+                continue
+            pred_loo, l_std, l_tail, _ndist, _used = self._predict_std(
+                self._x_std[idx], self._x_dist_std[idx], exclude_idx=idx
+            )
+            loo_err = abs(float(pt.pkg_w) - pred_loo)
+            loo_spreads.append((idx, float(pt.cpu_frac), max(l_std, l_tail, loo_err)))
+
         out: list[dict[str, Any]] = []
         for name, lo, hi in bands:
-            in_band = [
-                p
-                for p in self._points
-                if lo <= float(p.cpu_frac if p.cpu_frac is not None else 0.0) < hi
+            in_band = [spread for _, c, spread in loo_spreads if lo <= c < hi]
+            range_pair = [
+                None if math.isinf(lo) else lo,
+                None if math.isinf(hi) else hi,
             ]
-            range_pair = [lo, None if math.isinf(hi) else hi]
             if not in_band:
                 out.append(
                     {
@@ -383,21 +406,11 @@ class LocalKnnBackgroundModel:
                         "n_points": 0,
                         "n_supported": 0,
                         "coverage": None,
-                        "max_local_std_w": None,
+                        "max_local_spread_w": None,
                     }
                 )
                 continue
-            stds = [
-                self.predict(
-                    RestFeatures(
-                        wake_s=p.wake_s,
-                        cpu_frac=p.cpu_frac,
-                        active_cpus=p.active_cpus,
-                    )
-                ).local_std_w
-                for p in in_band
-            ]
-            supported = sum(1 for s in stds if s <= max_local_std_w)
+            supported = sum(1 for s in in_band if s <= max_local_std_w)
             out.append(
                 {
                     "band": name,
@@ -405,7 +418,7 @@ class LocalKnnBackgroundModel:
                     "n_points": len(in_band),
                     "n_supported": supported,
                     "coverage": supported / len(in_band),
-                    "max_local_std_w": max(stds),
+                    "max_local_spread_w": max(in_band),
                 }
             )
         return out

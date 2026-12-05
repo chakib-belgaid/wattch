@@ -128,6 +128,7 @@ class ImpactEstimator:
             in_range = pred_during.in_range
 
             model_unc_w = pred_during.local_std_w
+            local_spread_w = max(pred_during.local_std_w, pred_during.local_tail_w)
 
             anchors: list[float] = []
             for anchor_slice in (obs.pre, obs.post):
@@ -136,6 +137,7 @@ class ImpactEstimator:
                 p_anchor = self.model.predict(anchor_slice.rest)
                 anchors.append(anchor_slice.pkg_w - p_anchor.predicted_w)
                 model_unc_w = max(model_unc_w, p_anchor.local_std_w)
+                local_spread_w = max(local_spread_w, p_anchor.local_std_w, p_anchor.local_tail_w)
                 anchors_in_range = anchors_in_range and p_anchor.in_range
 
             if len(anchors) == 2:
@@ -161,11 +163,13 @@ class ImpactEstimator:
                 # target's own power away as background.
                 reasons.append("target_not_isolated")
 
-            high_var = (self.max_local_std_w is not None) and (model_unc_w > self.max_local_std_w)
+            high_var = (self.max_local_std_w is not None) and (
+                local_spread_w > self.max_local_std_w
+            )
             if high_var:
-                # Local calibration neighborhood has high residual spread (e.g., HWP frequency
-                # multistability / 2D `(wake_s, cpu_frac)` degeneracy); abstain rather than emit
-                # an ungrounded counterfactual estimate.
+                # Local calibration neighborhood has high residual spread or a multimodal
+                # close-neighbor split (e.g., HWP frequency multistability / 2D `(wake_s, cpu_frac)`
+                # degeneracy); abstain rather than emit an ungrounded counterfactual estimate.
                 reasons.append("calibration_high_variance")
 
             if not (in_range and anchors_in_range and obs.target_isolated) or high_var:

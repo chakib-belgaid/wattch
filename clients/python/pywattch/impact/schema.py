@@ -90,6 +90,7 @@ class ModelPrediction:
     ood_threshold: float
     in_range: bool
     neighbors_used: int
+    local_tail_w: float = 0.0
 
 
 @dataclass(frozen=True)
