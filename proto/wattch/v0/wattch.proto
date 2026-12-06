@@ -90,7 +90,7 @@ message SourceDescriptor {
   string backend = 4;
 
   // Semantic kind matching crates/wattch-core/src/model.rs `SourceKind`.
-  // Note: live v0.2.x frames serialize JSON payloads inside the WCH0 envelope;
+  // Note: live v0.4.x frames serialize JSON payloads inside the WCH0 envelope;
   // this .proto file is the canonical schema draft for future protobuf payloads.
   SourceKind kind = 5;
 
@@ -209,6 +209,9 @@ message StartCapture {
   // Ask the daemon to read its sources when it stamps each event and tie that
   // batch to the event. Absent means false.
   bool event_reads = 5;
+
+  // Optional cgroup v2 leaf path for per-capture target telemetry (protocol 0.4.0, ADR 0004).
+  optional string cgroup_path = 6;
 }
 
 message StopCapture {
@@ -225,6 +228,10 @@ message StartCaptureAck {
   repeated uint32 accepted_source_ids = 2;
   // True only when the daemon granted the event_reads request.
   bool event_reads = 3;
+  // Optional dynamic per-capture source descriptors activated for `cgroup_path`
+  // (protocol 0.4.0, ADR 0004). Their local_source_ids are also included in
+  // `accepted_source_ids`.
+  repeated SourceDescriptor dynamic_sources = 4;
 }
 
 message StopCaptureAck {

@@ -97,6 +97,44 @@ def test_event_read_shapes_match_rust_json():
         "run_id": "run-1", "interval_ms": 10, "source_ids": [1]}
     assert json.loads(encode_start_capture("run-1", 10, [1], event_reads=True)) == {
         "run_id": "run-1", "interval_ms": 10, "source_ids": [1], "event_reads": True}
+    assert json.loads(
+        encode_start_capture("run-1", 0, [], event_reads=True, cgroup_path="/wattch.slice/leaf")
+    ) == {
+        "run_id": "run-1",
+        "interval_ms": 0,
+        "source_ids": [],
+        "event_reads": True,
+        "cgroup_path": "/wattch.slice/leaf",
+    }
+    ack = decode_payload(
+        FrameKind.START_CAPTURE_ACK,
+        json.dumps(
+            {
+                "run_id": "run-1",
+                "accepted_source_ids": [1, 10],
+                "event_reads": True,
+                "dynamic_sources": [
+                    {
+                        "local_source_id": 10,
+                        "source_uid": "linux-cgroup://node/cgroup/cpu/usage_ns",
+                        "node_id": "node",
+                        "backend": "linux-cgroup",
+                        "kind": "OTHER",
+                        "unit": "NANOSECOND",
+                        "temporality": "CUMULATIVE",
+                        "evidence_class": "RAW_OS_COUNTER",
+                        "source_path": "cgroup/cpu/usage_ns",
+                        "clock_domain": "monotonic",
+                        "sampling_mode": "POLLING",
+                        "labels": {"cgroup_path": "/wattch.slice/leaf"},
+                    }
+                ],
+            }
+        ).encode(),
+    )
+    assert len(ack.dynamic_sources) == 1
+    assert ack.dynamic_sources[0].local_source_id == 10
+    assert ack.dynamic_sources[0].source_path == "cgroup/cpu/usage_ns"
     payload = {"event_id": "e", "run_id": "run-1", "node_id": "n", "monotonic_ns": 42,
                "kind": "TARGET_SPAWN", "labels": {},
                "read": {"batch_sequence_no": 7, "read_start_ns": 100, "read_end_ns": 130}}

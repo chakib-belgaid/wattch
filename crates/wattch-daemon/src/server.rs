@@ -259,7 +259,7 @@ where
     } = config;
     let (listener, socket_path, owns_socket_file) = match socket {
         SocketSource::Bind(path) => {
-            ensure_socket_parent_dir(&path)?;
+            let created_parent = ensure_socket_parent_dir(&path)?;
 
             if path.exists() {
                 // A previous daemon may have crashed without unlinking its
@@ -283,6 +283,48 @@ where
             // directory (mode 0750, set above) mitigates TOCTOU on the
             // stale-socket probe.
             fs::set_permissions(&path, Permissions::from_mode(0o660))?;
+            // When running as root with a single explicit non-root --allow-gid or
+            // --allow-uid (e.g. macOS `sudo wattch-powerd --allow-uid $UID`), align
+            // the socket's owning group so that user can pass VFS 0660 connect()
+            // checks; kernel-verified PeerPolicy still enforces exact uid/gid.
+            if nix::unistd::geteuid().is_root() {
+                let target_gid = if peer_policy.allowed_gids.len() == 1 {
+                    Some(nix::unistd::Gid::from_raw(peer_policy.allowed_gids[0]))
+                } else {
+                    let non_root_uids: Vec<u32> = peer_policy
+                        .allowed_uids
+                        .iter()
+                        .copied()
+                        .filter(|&u| u != 0)
+                        .collect();
+                    if non_root_uids.len() == 1 {
+                        nix::unistd::User::from_uid(nix::unistd::Uid::from_raw(non_root_uids[0]))
+                            .ok()
+                            .flatten()
+                            .map(|u| u.gid)
+                    } else {
+                        None
+                    }
+                };
+                if let Some(gid) = target_gid {
+                    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+                        align_socket_parent_group_with(
+                            parent,
+                            created_parent,
+                            gid.as_raw(),
+                            |dir, g| std::os::unix::fs::chown(dir, None, Some(g)),
+                        );
+                    }
+                    if let Err(err) = std::os::unix::fs::chown(&path, None, Some(gid.as_raw())) {
+                        warn!(
+                            path = %path.display(),
+                            gid = gid.as_raw(),
+                            error = %err,
+                            "failed to align socket group ownership"
+                        );
+                    }
+                }
+            }
             (listener, path, true)
         }
         SocketSource::Activated(listener) => {
@@ -440,6 +482,25 @@ fn validate_limits(limits: &ServerLimits) -> Result<(), ServerError> {
     Ok(())
 }
 
+/// Align the owning group of a socket parent directory ONLY when this process
+/// created that directory; never mutate ownership on a pre-existing directory.
+fn align_socket_parent_group_with<F>(parent: &Path, created_parent: bool, gid: u32, mut chown_fn: F)
+where
+    F: FnMut(&Path, u32) -> io::Result<()>,
+{
+    if !created_parent {
+        return;
+    }
+    if let Err(err) = chown_fn(parent, gid) {
+        warn!(
+            path = %parent.display(),
+            gid,
+            error = %err,
+            "failed to align socket parent directory group ownership"
+        );
+    }
+}
+
 /// Create the socket's parent directory (mode 0750) if it doesn't exist yet.
 ///
 /// Only the leaf directory is created (e.g. `wattch/` in `/run/wattch/`) —
@@ -448,13 +509,13 @@ fn validate_limits(limits: &ServerLimits) -> Result<(), ServerError> {
 /// should already exist, e.g. via systemd's `RuntimeDirectory=`), so we fail
 /// loudly instead of creating an unbounded ancestor chain with directory
 /// modes we didn't choose.
-fn ensure_socket_parent_dir(socket_path: &Path) -> Result<(), ServerError> {
+fn ensure_socket_parent_dir(socket_path: &Path) -> Result<bool, ServerError> {
     let parent = socket_path.parent().filter(|p| !p.as_os_str().is_empty());
     let Some(parent) = parent else {
-        return Ok(());
+        return Ok(false);
     };
     if parent.exists() {
-        return Ok(());
+        return Ok(false);
     }
 
     if let Some(grandparent) = parent.parent() {
@@ -472,10 +533,10 @@ fn ensure_socket_parent_dir(socket_path: &Path) -> Result<(), ServerError> {
     }
 
     match DirBuilder::new().mode(0o750).create(parent) {
-        Ok(()) => Ok(()),
+        Ok(()) => Ok(true),
         // Tolerates the TOCTOU race between the `exists()` check above and
         // this call (e.g. another daemon instance creating it concurrently).
-        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => Ok(false),
         Err(err) => Err(ServerError::Io(err)),
     }
 }
@@ -649,6 +710,12 @@ fn handle_connection(
                     );
                     continue;
                 }
+                if let Some(ref cg_path) = start.cgroup_path {
+                    if let Err(reason) = wattch_protocol::messages::validate_cgroup_path(cg_path) {
+                        send_error(&mut stream, error_codes::INVALID_REQUEST, reason);
+                        continue;
+                    }
+                }
                 let effective_event_reads = start.event_reads || milestone_only;
                 let Some(_capture_permit) = capture_pool.try_acquire(peer_uid) else {
                     send_error(
@@ -659,13 +726,31 @@ fn handle_connection(
                     continue;
                 };
 
+                let dynamic_sources = match backend.configure_cgroup(start.cgroup_path.as_deref()) {
+                    Ok(sources) => sources,
+                    Err(reason) => {
+                        send_error(&mut stream, error_codes::INVALID_REQUEST, reason);
+                        continue;
+                    }
+                };
+                let mut capture_ids = unique.clone();
+                let mut accepted_ids = selected.clone();
+                for dyn_src in &dynamic_sources {
+                    if capture_ids.insert(dyn_src.local_source_id) {
+                        accepted_ids.push(dyn_src.local_source_id);
+                    }
+                    sequence_numbers.entry(dyn_src.local_source_id).or_insert(0);
+                }
+                accepted_ids.sort_unstable();
+
                 backend.begin_capture();
                 write_message(
                     &mut stream,
                     &Message::StartCaptureAck(StartCaptureAck {
                         run_id: start.run_id.clone(),
-                        accepted_source_ids: selected.clone(),
+                        accepted_source_ids: accepted_ids,
                         event_reads: effective_event_reads,
+                        dynamic_sources,
                     }),
                 )?;
 
@@ -675,7 +760,7 @@ fn handle_connection(
                     identity,
                     &start.run_id,
                     Duration::from_millis(start.interval_ms),
-                    &unique,
+                    &capture_ids,
                     daemon_clock,
                     &mut sequence_numbers,
                     &mut batch_sequence_no,
@@ -683,7 +768,9 @@ fn handle_connection(
                     limits.max_capture_duration,
                     effective_event_reads,
                     Duration::from_millis(limits.min_interval_ms),
-                )?;
+                );
+                backend.end_capture();
+                let summary = summary?;
 
                 match summary {
                     CaptureEnd::Stopped {
@@ -1083,7 +1170,7 @@ impl RawBatchProducer<'_> {
         let read_started = Instant::now();
         self.last_read_start = Some(read_started);
         let read_start_ns = self.daemon_clock.timestamp_ns(read_started);
-        let readings = self.backend.sample_acquired();
+        let readings = self.backend.sample_selected_acquired(self.selected);
         let read_end_ns = self.daemon_clock.now_ns();
 
         let samples: Vec<RawSample> = readings
@@ -1222,7 +1309,7 @@ mod version_tests {
     use super::compatible_version;
     use wattch_protocol::PROTOCOL_VERSION;
 
-    // PROTOCOL_VERSION is "0.3.0" today; these tests pin the semantics
+    // PROTOCOL_VERSION is "0.4.0" today; these tests pin the semantics
     // (same major+minor accepted regardless of patch, anything else
     // rejected) rather than the literal string, so they keep meaning if it
     // changes.
@@ -1234,23 +1321,23 @@ mod version_tests {
 
     #[test]
     fn same_major_minor_different_patch_is_compatible() {
-        assert!(compatible_version("0.3.0"));
-        assert!(compatible_version("0.3.99"));
+        assert!(compatible_version("0.4.0"));
+        assert!(compatible_version("0.4.99"));
     }
 
     #[test]
     fn older_minor_is_incompatible() {
-        assert!(!compatible_version("0.2.9"));
+        assert!(!compatible_version("0.3.9"));
     }
 
     #[test]
     fn newer_minor_is_incompatible() {
-        assert!(!compatible_version("0.4.0"));
+        assert!(!compatible_version("0.5.0"));
     }
 
     #[test]
     fn different_major_is_incompatible() {
-        assert!(!compatible_version("1.3.0"));
+        assert!(!compatible_version("1.4.0"));
     }
 
     #[test]
@@ -1378,5 +1465,42 @@ mod permission_tests {
             Ok(_) => panic!("spawn must not silently create ancestor directory chains"),
             Err(other) => panic!("expected ServerError::Io, got {other}"),
         }
+    }
+
+    #[test]
+    fn preexisting_0750_parent_dir_is_not_chowned() {
+        let base = unique_temp_dir("pe");
+        let socket_dir = base.join("preexisting");
+        std::fs::create_dir_all(&socket_dir).unwrap();
+        std::fs::set_permissions(&socket_dir, Permissions::from_mode(0o750)).unwrap();
+        let socket_path = socket_dir.join("test.sock");
+
+        let created_existing = ensure_socket_parent_dir(&socket_path).unwrap();
+        assert!(
+            !created_existing,
+            "ensure_socket_parent_dir must report false when parent already exists"
+        );
+
+        let mut chown_calls: Vec<(PathBuf, u32)> = Vec::new();
+        align_socket_parent_group_with(&socket_dir, created_existing, 1234, |p, g| {
+            chown_calls.push((p.to_path_buf(), g));
+            Ok(())
+        });
+        assert!(
+            chown_calls.is_empty(),
+            "must never chown a pre-existing parent directory"
+        );
+
+        let missing_dir = base.join("created");
+        let missing_socket = missing_dir.join("test.sock");
+        let created_new = ensure_socket_parent_dir(&missing_socket).unwrap();
+        assert!(created_new);
+        align_socket_parent_group_with(&missing_dir, created_new, 1234, |p, g| {
+            chown_calls.push((p.to_path_buf(), g));
+            Ok(())
+        });
+        assert_eq!(chown_calls, vec![(missing_dir, 1234)]);
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

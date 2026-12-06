@@ -1,4 +1,4 @@
-"""A pure-Python fake Wattch daemon speaking protocol v0.3 for tests."""
+"""A pure-Python fake Wattch daemon speaking protocol v0.4 for tests."""
 
 from __future__ import annotations
 
@@ -77,6 +77,7 @@ class FakeDaemon:
             DRAM_DESCRIPTOR,
             GPU_DESCRIPTOR,
         ]
+        self.dynamic_descriptors: list[dict] = []
         self.value_fn = value_fn
         self.node_id = node_id
         self.socket_path = os.path.join(
@@ -134,7 +135,7 @@ class FakeDaemon:
                 {
                     "daemon_name": "fake-daemon",
                     "daemon_version": "0.0.0",
-                    "protocol_version": "0.3.0",
+                    "protocol_version": "0.4.0",
                     "node_id": self.node_id,
                     "clock_instance_id": "fake-clock-instance",
                     "sources": self.descriptors,
@@ -167,13 +168,20 @@ class FakeDaemon:
                     continue
                 interval_ms = request.get("interval_ms", 50)
                 milestone_only = interval_ms == 0
+                dyn_sources = (
+                    self.dynamic_descriptors if request.get("cgroup_path") else []
+                )
+                accepted_ids = list(requested) + [
+                    d["local_source_id"] for d in dyn_sources
+                ]
                 self._send(
                     conn,
                     FrameKind.START_CAPTURE_ACK,
                     {
                         "run_id": request["run_id"],
-                        "accepted_source_ids": requested,
+                        "accepted_source_ids": accepted_ids,
                         **({"event_reads": True} if milestone_only else {}),
+                        **({"dynamic_sources": dyn_sources} if dyn_sources else {}),
                     },
                 )
 
@@ -190,7 +198,7 @@ class FakeDaemon:
                             extra: dict = {}
                         else:
                             source_id, value, extra = entry
-                        if source_id not in requested:
+                        if source_id not in accepted_ids:
                             continue
                         sample_obj = {
                             "source_id": source_id,

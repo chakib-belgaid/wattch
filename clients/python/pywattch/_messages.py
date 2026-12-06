@@ -9,7 +9,7 @@ from typing import Any, Mapping
 from ._frames import FrameKind
 from .errors import WattchProtocolError
 
-PROTOCOL_VERSION = "0.3.0"
+PROTOCOL_VERSION = "0.4.0"
 
 
 @dataclass(frozen=True)
@@ -304,6 +304,7 @@ class StartCaptureAck:
     run_id: str
     accepted_source_ids: tuple[int, ...]
     event_reads: bool = False
+    dynamic_sources: tuple[SourceDescriptor, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -334,6 +335,7 @@ def encode_start_capture(
     interval_ms: int,
     source_ids: list[int],
     event_reads: bool = False,
+    cgroup_path: str | None = None,
 ) -> bytes:
     request: dict[str, Any] = {
         "run_id": run_id,
@@ -342,6 +344,8 @@ def encode_start_capture(
     }
     if event_reads:
         request["event_reads"] = True
+    if cgroup_path is not None:
+        request["cgroup_path"] = cgroup_path
     return json.dumps(request).encode()
 
 
@@ -388,10 +392,22 @@ def decode_payload(kind: FrameKind, payload: bytes) -> Any:
                 clock_instance_id=data.get("clock_instance_id", ""),
             )
         if kind == FrameKind.START_CAPTURE_ACK:
+            raw_dynamic = data.get("dynamic_sources")
+            if raw_dynamic is None:
+                dynamic_sources: tuple[SourceDescriptor, ...] = ()
+            elif isinstance(raw_dynamic, list):
+                dynamic_sources = tuple(
+                    SourceDescriptor.from_dict(s) for s in raw_dynamic
+                )
+            else:
+                raise TypeError(
+                    f"dynamic_sources must be a list, got {raw_dynamic!r}"
+                )
             return StartCaptureAck(
                 run_id=data["run_id"],
                 accepted_source_ids=tuple(data["accepted_source_ids"]),
                 event_reads=_optional_bool(data, "event_reads"),
+                dynamic_sources=dynamic_sources,
             )
         if kind == FrameKind.STOP_CAPTURE_ACK:
             return StopCaptureAck(

@@ -55,6 +55,7 @@ impl Clone for Box<dyn CloneSampleBackend> {
 struct ChildBackend {
     backend: Box<dyn CloneSampleBackend>,
     id_map: BTreeMap<u32, u32>,
+    dynamic_id_map: BTreeMap<u32, u32>,
 }
 
 /// Combines independent raw collectors without aggregating their readings.
@@ -91,7 +92,11 @@ impl CompositeBackend {
                 remapped.local_source_id = assigned_id;
                 descriptors.push(remapped);
             }
-            children.push(ChildBackend { backend, id_map });
+            children.push(ChildBackend {
+                backend,
+                id_map,
+                dynamic_id_map: BTreeMap::new(),
+            });
         }
 
         validate_source_set(&descriptors)?;
@@ -113,19 +118,76 @@ impl SampleBackend for CompositeBackend {
         }
     }
 
+    fn configure_cgroup(
+        &mut self,
+        cgroup_path: Option<&str>,
+    ) -> Result<Vec<SourceDescriptor>, String> {
+        for child in &mut self.children {
+            child.dynamic_id_map.clear();
+        }
+        let Some(path) = cgroup_path else {
+            for child in &mut self.children {
+                let _ = child.backend.configure_cgroup(None);
+            }
+            return Ok(Vec::new());
+        };
+        let mut next_id = self.descriptors.len() as u32;
+        let mut all_dynamic = Vec::new();
+        let mut any_supported = false;
+        for child in &mut self.children {
+            match child.backend.configure_cgroup(Some(path)) {
+                Ok(dyn_srcs) => {
+                    any_supported = true;
+                    for desc in dyn_srcs {
+                        next_id = next_id
+                            .checked_add(1)
+                            .ok_or_else(|| "composite dynamic source id overflow".to_string())?;
+                        child.dynamic_id_map.insert(desc.local_source_id, next_id);
+                        let mut remapped = desc;
+                        remapped.local_source_id = next_id;
+                        all_dynamic.push(remapped);
+                    }
+                }
+                Err(reason) if reason == "backend does not support per-cgroup telemetry" => {
+                    continue;
+                }
+                Err(err) => {
+                    self.end_capture();
+                    return Err(err);
+                }
+            }
+        }
+        if !any_supported {
+            return Err("backend does not support per-cgroup telemetry".to_string());
+        }
+        Ok(all_dynamic)
+    }
+
+    fn end_capture(&mut self) {
+        for child in &mut self.children {
+            child.dynamic_id_map.clear();
+            child.backend.end_capture();
+        }
+    }
+
     fn sample(&mut self) -> Vec<(u32, RawValue)> {
         let mut readings = Vec::with_capacity(self.descriptors.len());
         for child in &mut self.children {
             let mut seen_ids = BTreeSet::new();
             for (child_id, value) in child.backend.sample() {
-                let Some(composite_id) = child.id_map.get(&child_id).copied() else {
+                let Some(composite_id) = child
+                    .id_map
+                    .get(&child_id)
+                    .or_else(|| child.dynamic_id_map.get(&child_id))
+                    .copied()
+                else {
                     warn!(
                         child_source_id = child_id,
                         "raw backend returned an unadvertised source; skipping reading"
                     );
                     continue;
                 };
-                if !seen_ids.insert(child_id) {
+                if !seen_ids.insert(composite_id) {
                     warn!(
                         child_source_id = child_id,
                         "raw backend returned a duplicate source in one tick; skipping reading"
@@ -144,25 +206,71 @@ impl SampleBackend for CompositeBackend {
             let mut seen_ids = BTreeSet::new();
             for reading in child.backend.sample_acquired() {
                 let child_id = reading.local_source_id;
-                let Some(composite_id) = child.id_map.get(&child_id).copied() else {
+                let Some(composite_id) = child
+                    .id_map
+                    .get(&child_id)
+                    .or_else(|| child.dynamic_id_map.get(&child_id))
+                    .copied()
+                else {
                     warn!(
                         child_source_id = child_id,
                         "raw backend returned an unadvertised source; skipping reading"
                     );
                     continue;
                 };
-                if !seen_ids.insert(child_id) {
+                if !seen_ids.insert(composite_id) {
                     warn!(
                         child_source_id = child_id,
                         "raw backend returned a duplicate source in one tick; skipping reading"
                     );
                     continue;
                 }
-                readings.push(AcquiredReading::new(
-                    composite_id,
-                    reading.value,
-                    reading.acquired_at,
-                ));
+                let mut remapped =
+                    AcquiredReading::new(composite_id, reading.value, reading.acquired_at);
+                remapped.wrap_count = reading.wrap_count;
+                remapped.wrap_discontinuous = reading.wrap_discontinuous;
+                readings.push(remapped);
+            }
+        }
+        readings
+    }
+
+    fn sample_selected_acquired(&mut self, selected: &BTreeSet<u32>) -> Vec<AcquiredReading> {
+        let mut readings = Vec::with_capacity(selected.len());
+        for child in &mut self.children {
+            let mut child_selected = BTreeSet::new();
+            for (&child_id, &composite_id) in child.id_map.iter().chain(child.dynamic_id_map.iter())
+            {
+                if selected.contains(&composite_id) {
+                    child_selected.insert(child_id);
+                }
+            }
+            if child_selected.is_empty() {
+                continue;
+            }
+            let mut seen_ids = BTreeSet::new();
+            for reading in child.backend.sample_selected_acquired(&child_selected) {
+                let child_id = reading.local_source_id;
+                let Some(composite_id) = child
+                    .id_map
+                    .get(&child_id)
+                    .or_else(|| child.dynamic_id_map.get(&child_id))
+                    .copied()
+                else {
+                    warn!(
+                        child_source_id = child_id,
+                        "raw backend returned an unadvertised source; skipping reading"
+                    );
+                    continue;
+                };
+                if !selected.contains(&composite_id) || !seen_ids.insert(composite_id) {
+                    continue;
+                }
+                let mut remapped =
+                    AcquiredReading::new(composite_id, reading.value, reading.acquired_at);
+                remapped.wrap_count = reading.wrap_count;
+                remapped.wrap_discontinuous = reading.wrap_discontinuous;
+                readings.push(remapped);
             }
         }
         readings
@@ -379,5 +487,131 @@ mod tests {
         assert_eq!(readings[0].acquired_at, first_at);
         assert_eq!(readings[1].local_source_id, 2);
         assert_eq!(readings[1].acquired_at, second_at);
+    }
+
+    #[test]
+    fn preserves_wrap_metadata_and_remaps_dynamic_cgroup_sources() {
+        #[derive(Clone)]
+        struct WrapAndDynamicStub {
+            descriptors: Vec<SourceDescriptor>,
+            dynamic: Vec<SourceDescriptor>,
+            active_cgroup: bool,
+        }
+
+        impl SampleBackend for WrapAndDynamicStub {
+            fn descriptors(&self) -> &[SourceDescriptor] {
+                &self.descriptors
+            }
+
+            fn configure_cgroup(
+                &mut self,
+                cgroup_path: Option<&str>,
+            ) -> Result<Vec<SourceDescriptor>, String> {
+                self.active_cgroup = cgroup_path.is_some();
+                if self.active_cgroup {
+                    Ok(self.dynamic.clone())
+                } else {
+                    Ok(Vec::new())
+                }
+            }
+
+            fn end_capture(&mut self) {
+                self.active_cgroup = false;
+            }
+
+            fn sample(&mut self) -> Vec<(u32, RawValue)> {
+                let mut out = vec![(1, RawValue::F64(42.0))];
+                if self.active_cgroup {
+                    out.push((10, RawValue::I64(999)));
+                }
+                out
+            }
+
+            fn sample_acquired(&mut self) -> Vec<AcquiredReading> {
+                let now = Instant::now();
+                let mut out = vec![AcquiredReading {
+                    local_source_id: 1,
+                    value: RawValue::F64(42.0),
+                    acquired_at: now,
+                    wrap_count: Some(3),
+                    wrap_discontinuous: true,
+                }];
+                if self.active_cgroup {
+                    out.push(AcquiredReading::new(10, RawValue::I64(999), now));
+                }
+                out
+            }
+        }
+
+        let static_child = StubBackend {
+            descriptors: vec![descriptor("stub://node-0/static", "static")],
+            readings: vec![(1, RawValue::I64(1))],
+            capture_starts: None,
+        };
+        let mut dyn_desc = descriptor("stub://node-0/cgroup/cpu/usage_ns", "cgroup/cpu/usage_ns");
+        dyn_desc.local_source_id = 10;
+        let dyn_child = WrapAndDynamicStub {
+            descriptors: vec![descriptor("stub://node-0/rapl", "rapl")],
+            dynamic: vec![dyn_desc],
+            active_cgroup: false,
+        };
+        let mut composite =
+            CompositeBackend::new(vec![Box::new(static_child), Box::new(dyn_child)]).unwrap();
+
+        let dynamic = composite
+            .configure_cgroup(Some("/wattch-test.slice/leaf"))
+            .unwrap();
+        assert_eq!(dynamic.len(), 1);
+        assert_eq!(dynamic[0].local_source_id, 3);
+
+        let readings = composite.sample_acquired();
+        assert_eq!(readings.len(), 3);
+        let rapl = readings.iter().find(|r| r.local_source_id == 2).unwrap();
+        assert_eq!(rapl.wrap_count, Some(3));
+        assert!(rapl.wrap_discontinuous);
+        let cg = readings.iter().find(|r| r.local_source_id == 3).unwrap();
+        assert_eq!(cg.value, RawValue::I64(999));
+
+        composite.end_capture();
+        assert_eq!(composite.sample_acquired().len(), 2);
+    }
+
+    #[test]
+    fn sample_selected_skips_unselected_children() {
+        #[derive(Clone)]
+        struct CountingChild {
+            descriptors: Vec<SourceDescriptor>,
+            calls: Arc<AtomicUsize>,
+        }
+
+        impl SampleBackend for CountingChild {
+            fn descriptors(&self) -> &[SourceDescriptor] {
+                &self.descriptors
+            }
+            fn sample(&mut self) -> Vec<(u32, RawValue)> {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                vec![(1, RawValue::I64(7))]
+            }
+        }
+
+        let calls_a = Arc::new(AtomicUsize::new(0));
+        let calls_b = Arc::new(AtomicUsize::new(0));
+        let child_a = CountingChild {
+            descriptors: vec![descriptor("stub://node-0/a", "a")],
+            calls: Arc::clone(&calls_a),
+        };
+        let child_b = CountingChild {
+            descriptors: vec![descriptor("stub://node-0/b", "b")],
+            calls: Arc::clone(&calls_b),
+        };
+        let mut composite =
+            CompositeBackend::new(vec![Box::new(child_a), Box::new(child_b)]).unwrap();
+
+        let only_a: BTreeSet<u32> = [1].into_iter().collect();
+        let readings = composite.sample_selected_acquired(&only_a);
+        assert_eq!(readings.len(), 1);
+        assert_eq!(readings[0].local_source_id, 1);
+        assert_eq!(calls_a.load(Ordering::SeqCst), 1);
+        assert_eq!(calls_b.load(Ordering::SeqCst), 0);
     }
 }
