@@ -1470,3 +1470,75 @@ def test_cli_run_budget_rejects_failed_workload(monkeypatch, capsys):
     txt = capsys.readouterr().out
     assert rc_txt == 2
     assert "FAIL (workload_failed_exit)" in txt
+
+
+def test_extract_slice_metrics_joule_2_neg_32_and_unknown_unit():
+    from pywattch._messages import RawSample, RawSampleBatch, SourceDescriptor
+    from pywattch.impact.runner import SourceMap, extract_slice_metrics
+
+    perf_pkg = SourceDescriptor(
+        local_source_id=1,
+        source_uid="perf://pkg0",
+        node_id="n",
+        backend="linux-perf-rapl",
+        kind="CPU_PACKAGE_ENERGY",
+        unit="JOULE_2_NEG_32",
+        temporality="CUMULATIVE",
+        evidence_class="DIRECT_MEASUREMENT",
+        source_path="cpu/package/0/energy",
+        clock_domain="monotonic",
+        sampling_mode="POLLING",
+    )
+    smap = SourceMap.from_sources([perf_pkg], n_cpus=4)
+    b0 = RawSampleBatch("r", "n", 1, (RawSample(1, 1, 0, 0),))
+    # Exactly 2^32 fixed-point counts over 1.0 s == 1.0 W (not 4,294,967,296 W)
+    b1 = RawSampleBatch("r", "n", 2, (RawSample(1, 2, 1_000_000_000, 1 << 32),))
+    sl = extract_slice_metrics(b0, b1, smap, subtract_target=False)
+    assert abs(sl.pkg_w - 1.0) < 1e-9
+
+    bad_pkg = SourceDescriptor(
+        local_source_id=1,
+        source_uid="bad://pkg0",
+        node_id="n",
+        backend="fake",
+        kind="CPU_PACKAGE_ENERGY",
+        unit="FOOT_POUND",
+        temporality="CUMULATIVE",
+        evidence_class="DIRECT_MEASUREMENT",
+        source_path="cpu/package/0/energy",
+        clock_domain="monotonic",
+        sampling_mode="POLLING",
+    )
+    bad_smap = SourceMap.from_sources([bad_pkg], n_cpus=4)
+    with pytest.raises(ValueError, match="unsupported package energy unit"):
+        extract_slice_metrics(b0, b1, bad_smap, subtract_target=False)
+
+
+def test_transient_cgroup_is_exclusive_and_unique(tmp_path, monkeypatch):
+    from pathlib import Path
+    from pywattch.impact import runner as runner_mod
+
+    monkeypatch.setattr(runner_mod, "CGROUP_ROOT", tmp_path)
+    orig_mkdir = Path.mkdir
+
+    def _fake_cgroup_mkdir(self, mode=0o777, parents=False, exist_ok=False):
+        orig_mkdir(self, mode=mode, parents=parents, exist_ok=exist_ok)
+        if self.parent == tmp_path:
+            (self / "cpu.stat").write_text("usage_usec 0\n", encoding="utf-8")
+            (self / "cgroup.procs").write_text("", encoding="utf-8")
+
+    monkeypatch.setattr(Path, "mkdir", _fake_cgroup_mkdir)
+    # Concurrent calls with identical run_id ("cmp-01-a") must allocate distinct directories.
+    cg1 = runner_mod._try_create_transient_cgroup("cmp-01-a")
+    cg2 = runner_mod._try_create_transient_cgroup("cmp-01-a")
+    assert cg1 is not None and cg2 is not None
+    assert cg1 != cg2
+    assert cg1.is_dir() and cg2.is_dir()
+
+    # Pre-existing directory with colliding name must never be adopted (exist_ok=False).
+    fixed_uuid = type("U", (), {"hex": "deadbeef0000"})()
+    monkeypatch.setattr(runner_mod.uuid, "uuid4", lambda: fixed_uuid)
+    cg3 = runner_mod._try_create_transient_cgroup("cmp-01-a")
+    assert cg3 is not None
+    cg4 = runner_mod._try_create_transient_cgroup("cmp-01-a")
+    assert cg4 is None

@@ -40,6 +40,7 @@ _ENERGY_UNIT_TO_JOULES: dict[str, float] = {
     "MILLIJOULE": 1e-3,
     "MICROJOULE": 1e-6,
     "NANOJOULE": 1e-9,
+    "JOULE_2_NEG_32": 2.0 ** -32,
 }
 
 _POWER_UNIT_TO_WATTS: dict[str, float] = {
@@ -302,7 +303,10 @@ def extract_slice_metrics(
         if mid_pkg is not None and mid_pkg.wrap_discontinuous:
             wrap_disc = True
 
-    scale = _ENERGY_UNIT_TO_JOULES.get(smap.pkg_energy.unit.upper(), 1.0)
+    unit_key = smap.pkg_energy.unit.upper()
+    if unit_key not in _ENERGY_UNIT_TO_JOULES:
+        raise ValueError(f"unsupported package energy unit: {smap.pkg_energy.unit!r}")
+    scale = _ENERGY_UNIT_TO_JOULES[unit_key]
     pkg_w = (pkg_delta_raw * scale) / dt_s
 
     # Check high_switch_rate across start, intermediate, and end batches.
@@ -427,7 +431,10 @@ def extract_interval_slice_metrics(
     if dt_s <= 0.0:
         raise RuntimeError(f"non-positive interval window: {dt_s:.6f}s")
 
-    scale = _POWER_UNIT_TO_WATTS.get(smap.pkg_energy.unit.upper(), 1e-3)
+    pkg_unit_key = smap.pkg_energy.unit.upper()
+    if pkg_unit_key not in _POWER_UNIT_TO_WATTS:
+        raise ValueError(f"unsupported package power unit: {smap.pkg_energy.unit!r}")
+    scale = _POWER_UNIT_TO_WATTS[pkg_unit_key]
     default_dur_ns = smap.pkg_energy.nominal_period_ns or 500_000_000
     pkg_id = smap.pkg_energy.local_source_id
     elapsed_id = smap.elapsed_ns.local_source_id if smap.elapsed_ns is not None else None
@@ -470,7 +477,10 @@ def extract_interval_slice_metrics(
     def _avg_power_for(desc: SourceDescriptor | None) -> float | None:
         if desc is None:
             return None
-        sc = _POWER_UNIT_TO_WATTS.get(desc.unit.upper(), 1e-3)
+        p_unit_key = desc.unit.upper()
+        if p_unit_key not in _POWER_UNIT_TO_WATTS:
+            raise ValueError(f"unsupported power unit: {desc.unit!r}")
+        sc = _POWER_UNIT_TO_WATTS[p_unit_key]
         sid = desc.local_source_id
         wsum = 0.0
         ovsum = 0.0
@@ -523,10 +533,11 @@ def _resolve_cgroup_fs_path(cgroup_path: str) -> Path:
 
 
 def _try_create_transient_cgroup(run_id: str) -> Path | None:
-    """Create a fresh cgroup v2 leaf directory if permitted on Linux, else None."""
+    """Create a fresh exclusive cgroup v2 leaf directory if permitted on Linux, else None."""
     if not CGROUP_ROOT.is_dir():
         return None
-    safe_name = f"wattch-impact-{run_id}"
+    clean_id = "".join(c if (c.isalnum() or c in "._-") else "-" for c in run_id).strip(".-") or "run"
+    safe_name = f"wattch-impact-{clean_id}-{os.getpid()}-{uuid.uuid4().hex[:8]}"
     candidates: list[Path] = []
     # 1. Try current process's delegated cgroup parent (supports rootless systemd).
     proc_cg = Path("/proc/self/cgroup")
@@ -545,7 +556,10 @@ def _try_create_transient_cgroup(run_id: str) -> Path | None:
 
     for cand in candidates:
         try:
-            cand.mkdir(parents=False, exist_ok=True)
+            cand.mkdir(parents=False, exist_ok=False)
+        except OSError:
+            continue
+        try:
             if (cand / "cpu.stat").is_file() and os.access(cand / "cgroup.procs", os.W_OK):
                 return cand
             cand.rmdir()
