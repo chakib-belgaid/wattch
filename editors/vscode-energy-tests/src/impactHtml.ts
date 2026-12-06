@@ -149,12 +149,21 @@ export function renderCompareBody(report: ImpactCompareReport): string {
       ? "failed"
       : "";
 
+  const invalidBanner = !report.comparisonValid
+    ? `<p class="banner failedBanner"><strong>Comparison invalid</strong>${
+        report.comparisonReasons.length
+          ? `: ${escapeHtml(report.comparisonReasons.join(", "))}`
+          : ""
+      }</p>`
+    : "";
+
   const runRows = report.runs
     .map(
       (r) => `<tr>
         <td>#${r.index}</td>
         <td><strong>${r.arm.toUpperCase()}</strong></td>
         <td><span class="badge ${VALIDITY_CLASS[r.validity]}">${r.validity}</span></td>
+        <td class="${r.exitCode !== 0 ? "failed" : ""}">${r.exitCode}</td>
         <td>${r.durationS.toFixed(2)} s</td>
         <td>${formatSignedJoules(r.level.impactJ)}</td>
         <td><strong>${formatSignedJoules(r.driftAdjusted.impactJ)}</strong> (${formatSignedWatts(r.driftAdjusted.impactW)})</td>
@@ -163,6 +172,7 @@ export function renderCompareBody(report: ImpactCompareReport): string {
     .join("\n");
 
   return `
+    ${invalidBanner}
     <p class="banner">Balanced <strong>${escapeHtml(report.design)}</strong> × ${report.abbaBlocks} (${report.runs.length} runs)</p>
     <div class="cardGrid">
       <div class="card">
@@ -186,7 +196,7 @@ export function renderCompareBody(report: ImpactCompareReport): string {
     </div>
     <h3>Per-Run Breakdown</h3>
     <table>
-      <thead><tr><th>#</th><th>Arm</th><th>Validity</th><th>Duration</th><th>Level (A)</th><th>Drift-Adjusted (B)</th></tr></thead>
+      <thead><tr><th>#</th><th>Arm</th><th>Validity</th><th>Exit</th><th>Duration</th><th>Level (A)</th><th>Drift-Adjusted (B)</th></tr></thead>
       <tbody>${runRows}</tbody>
     </table>
     <p class="footnote">ABBA ordering cancels linear thermal and background drift between Command A and Command B.</p>

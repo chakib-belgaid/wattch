@@ -235,3 +235,25 @@ test("impactRunner passes CLI flags cleanly to pywattch.impact.cli", async (t) =
   assert.ok(calls[2].includes("--pre-s"));
   assert.ok(calls[3].includes("--cmd-b"));
 });
+
+test("parseCompareReport and renderCompareBody surface failed workloads and exit codes", () => {
+  const failedRaw = {
+    ...SAMPLE_COMPARE_OBJ,
+    comparison_valid: false,
+    comparison_reasons: ["workload_failed_exit", "insufficient_usable_pairs"],
+    summary: {
+      a: { ...SAMPLE_COMPARE_OBJ.summary.a, usable_count: 2, failed_exit_count: 0 },
+      b: { ...SAMPLE_COMPARE_OBJ.summary.b, usable_count: 0, failed_exit_count: 2, impact_j: null, impact_w: null },
+    },
+    delta: { impact_j: null, impact_w: null, pct_change_j: null, b_lower_pairs: 0, total_pairs: 0 },
+    runs: SAMPLE_COMPARE_OBJ.runs.map((r: any) => (r.arm === "b" ? { ...r, exit_code: 1 } : r)),
+  };
+  const parsed = parseCompareReport(JSON.stringify(failedRaw));
+  assert.equal(parsed.comparisonValid, false);
+  assert.deepEqual(parsed.comparisonReasons, ["workload_failed_exit", "insufficient_usable_pairs"]);
+  assert.equal(parsed.summary.b.failedExitCount, 2);
+  const html = renderCompareBody(parsed);
+  assert.match(html, /Comparison invalid/);
+  assert.match(html, /workload_failed_exit/);
+  assert.match(html, /<th>Exit<\/th>/);
+});

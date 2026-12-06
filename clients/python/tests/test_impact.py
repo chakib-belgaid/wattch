@@ -1119,3 +1119,185 @@ def test_multimodal_duplicate_feature_split_triggers_abstention_and_loo_coverage
     assert rec_a.validity == ValidityStatus.DEGRADED
     assert "calibration_high_variance" in rec_a.reasons
     assert rec_a.drift_adjusted.baseline_w == rec_a.level.baseline_w
+
+
+def test_required_static_source_ids_excludes_unused_sysfs_sources():
+    from pywattch.impact.runner import SourceMap
+
+    pkg = _cumulative_desc(1, "cpu/package/0/energy", "MICROJOULE", "CPU_PACKAGE_ENERGY")
+    sched = _cumulative_desc(2, "scheduler/schedstat/cpu_time_ns", "NANOSECOND")
+    sys_cpu = _cumulative_desc(3, "system/cpu/usage_ns", "NANOSECOND")
+    ctxt = _cumulative_desc(4, "scheduler/context_switches", "COUNTER")
+    freq = _cumulative_desc(5, "cpu/0/frequency", "HERTZ", "P_STATE_FREQUENCY")
+    cstate = _cumulative_desc(6, "cpu/0/cstate/0/usage", "COUNTER", "WAKEUP_COUNTER")
+    thermal = _cumulative_desc(7, "thermal/thermal_zone0/temperature", "CELSIUS", "OTHER")
+
+    smap = SourceMap.from_sources([pkg, sched, sys_cpu, ctxt, freq, cstate, thermal], n_cpus=4)
+    minimal = smap.required_static_source_ids()
+    assert minimal == [1, 2, 3, 4]
+    assert 5 not in minimal
+    assert 6 not in minimal
+    assert 7 not in minimal
+    assert smap.required_static_source_ids(include_cstate_usage=True) == [1, 2, 3, 4, 6]
+
+
+def test_short_command_retries_throttled_exit_event_read(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    from pywattch._messages import Event, EventRead, RawSample, RawSampleBatch, RecordEventAck
+    from pywattch.impact import runner as runner_mod
+    from pywattch.impact.runner import ImpactRunner
+
+    pkg = _cumulative_desc(1, "cpu/package/0/energy", "MICROJOULE", "CPU_PACKAGE_ENERGY")
+    sched = _cumulative_desc(2, "scheduler/schedstat/cpu_time_ns", "NANOSECOND")
+    ctxt = _cumulative_desc(3, "scheduler/context_switches", "COUNTER")
+
+    events_seen: list[tuple[str, str]] = []
+    source_ids_passed: list[object] = []
+
+    class FakeClient:
+        def __init__(self, *_args, **_kwargs):
+            self.sources = [pkg, sched, ctxt]
+            self._on_raw = None
+            self._seq = 0
+            self._t_ns = 1_000_000_000
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return None
+
+        def start_capture(self, run_id, *, source_ids=None, on_raw_batch=None, **_kwargs):
+            source_ids_passed.append(source_ids)
+            self._on_raw = on_raw_batch
+            self._emit()
+            return SimpleNamespace(event_reads=True, dynamic_sources=())
+
+        def _emit(self):
+            self._seq += 1
+            self._t_ns += 50_000_000
+            b = RawSampleBatch(
+                "r",
+                "n",
+                self._seq,
+                (
+                    RawSample(1, self._seq, self._t_ns, float(self._seq * 1_000_000)),
+                    RawSample(2, self._seq, self._t_ns, self._seq * 1_000_000),
+                    RawSample(3, self._seq, self._t_ns, self._seq * 100),
+                ),
+            )
+            self._on_raw(b)
+            return self._seq
+
+        def record_event(self, run_id, event_id, kind, *_a, **_kw):
+            events_seen.append((event_id, kind))
+            # Throttle the first TARGET_EXIT read (simulating sub-10ms `/bin/true`)
+            if event_id == "target-exit":
+                return RecordEventAck(Event(event_id, run_id, "n", self._t_ns, kind, {}, read=None))
+            seq = self._emit()
+            return RecordEventAck(
+                Event(
+                    event_id,
+                    run_id,
+                    "n",
+                    self._t_ns,
+                    kind,
+                    {},
+                    read=EventRead(seq, self._t_ns, self._t_ns + 1000),
+                )
+            )
+
+        def stop_capture(self, _run_id):
+            return SimpleNamespace(), []
+
+    monkeypatch.setattr(runner_mod, "WattchClient", FakeClient)
+    monkeypatch.setattr(runner_mod, "_try_create_transient_cgroup", lambda _rid: None)
+    runner = ImpactRunner(socket_path="/tmp/fake.sock", estimator=ImpactEstimator())
+    res = runner.run_command([sys.executable, "-c", "pass"], pre_s=0.0, post_s=0.0, guard_check_s=None)
+    assert res.exit_code == 0
+    assert res.during_metrics.duration_s > 0.0
+    assert source_ids_passed == [[1, 2, 3]]
+    assert ("target-exit", "TARGET_EXIT") in events_seen
+    assert ("target-exit-r1", "TARGET_EXIT") in events_seen
+
+
+def test_cli_compare_rejects_failed_workloads_and_excludes_invalid(monkeypatch, capsys):
+    import json
+    from types import SimpleNamespace
+    from pywattch.impact import cli as cli_mod
+    from pywattch.impact.schema import EstimatePair, ImpactRecord, ValidityStatus
+
+    def _mk_rec(rid, imp_j, validity=ValidityStatus.VALID):
+        pair = EstimatePair(baseline_w=3.0, impact_w=imp_j / 2.0, impact_j=imp_j, uncertainty_w=0.1)
+        return ImpactRecord(
+            run_id=rid,
+            boundary="pkg",
+            claim_wording="ok",
+            duration_s=2.0,
+            measured_pkg_w=3.0 + imp_j / 2.0,
+            measured_pkg_j=6.0 + imp_j,
+            level=pair,
+            drift_adjusted=pair,
+            validity=validity,
+            reasons=[] if validity == ValidityStatus.VALID else ["wrap_discontinuous"],
+            anchor_w=0.0,
+            raw_anchor_gap_w=0.0,
+            model_anchor_gap_w=0.0,
+            ood_distance=0.1,
+            ood_threshold=3.0,
+            in_calibrated_range=True,
+            estimator_version="0.4.2-alpha",
+            model_digest="abc",
+            observer_cost_w=0.0,
+            target_counters={},
+        )
+
+    # Case 1: Candidate B exits non-zero -> comparison_valid=False, delta suppressed, rc=2
+    seq_fail = iter([
+        SimpleNamespace(record=_mk_rec("a1", 10.0), exit_code=0),
+        SimpleNamespace(record=_mk_rec("b1", 1.0), exit_code=1),
+        SimpleNamespace(record=_mk_rec("b2", 1.0), exit_code=1),
+        SimpleNamespace(record=_mk_rec("a2", 10.0), exit_code=0),
+    ])
+
+    class FakeRunner:
+        def __init__(self, **_kw):
+            pass
+
+        def run_command(self, *_a, **_kw):
+            return next(seq_fail)
+
+    monkeypatch.setattr(cli_mod, "ImpactRunner", FakeRunner)
+    rc = cli_mod.main(["compare", "--cmd-a", "true", "--cmd-b", "false", "--no-model", "--format", "json"])
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 2
+    assert out["comparison_valid"] is False
+    assert "workload_failed_exit" in out["comparison_reasons"]
+    assert out["delta"]["impact_j"] is None
+    assert out["summary"]["b"]["failed_exit_count"] == 2
+
+    # Case 2: All runs exit 0, one B run is INVALID -> excluded from median & pairs
+    seq_inv = iter([
+        SimpleNamespace(record=_mk_rec("a1", 10.0), exit_code=0),
+        SimpleNamespace(record=_mk_rec("b1", 8.0), exit_code=0),
+        SimpleNamespace(record=_mk_rec("b2", 999.0, ValidityStatus.INVALID), exit_code=0),
+        SimpleNamespace(record=_mk_rec("a2", 10.0), exit_code=0),
+    ])
+
+    class FakeRunnerInv:
+        def __init__(self, **_kw):
+            pass
+
+        def run_command(self, *_a, **_kw):
+            return next(seq_inv)
+
+    monkeypatch.setattr(cli_mod, "ImpactRunner", FakeRunnerInv)
+    rc2 = cli_mod.main(["compare", "--cmd-a", "true", "--cmd-b", "true", "--no-model", "--format", "json"])
+    out2 = json.loads(capsys.readouterr().out)
+    assert rc2 == 0
+    assert out2["comparison_valid"] is True
+    assert "invalid_measurements_excluded" in out2["comparison_reasons"]
+    assert out2["summary"]["b"]["impact_j"] == 8.0
+    assert out2["delta"]["total_pairs"] == 1
+    assert out2["delta"]["b_lower_pairs"] == 1

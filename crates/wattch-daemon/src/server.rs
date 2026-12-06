@@ -1170,7 +1170,7 @@ impl RawBatchProducer<'_> {
         let read_started = Instant::now();
         self.last_read_start = Some(read_started);
         let read_start_ns = self.daemon_clock.timestamp_ns(read_started);
-        let readings = self.backend.sample_acquired();
+        let readings = self.backend.sample_selected_acquired(self.selected);
         let read_end_ns = self.daemon_clock.now_ns();
 
         let samples: Vec<RawSample> = readings

@@ -7,13 +7,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 use thiserror::Error;
 use tracing::warn;
 use wattch_core::{
     validate_source_set, EvidenceClass, RawValue, SamplingMode, SourceDescriptor, SourceKind,
     Temporality, Unit,
 };
-use wattch_daemon::SampleBackend;
+use wattch_daemon::{AcquiredReading, SampleBackend};
 
 #[derive(Clone, Debug)]
 pub struct LinuxOsPaths {
@@ -491,52 +492,63 @@ impl LinuxOsBackend {
     }
 }
 
-impl SampleBackend for LinuxOsBackend {
-    fn descriptors(&self) -> &[SourceDescriptor] {
-        &self.descriptors
-    }
+impl LinuxOsBackend {
+    fn sample_filtered(&mut self, selected: Option<&BTreeSet<u32>>) -> Vec<(u32, RawValue)> {
+        let want = |id: u32| selected.map_or(true, |set| set.contains(&id));
+        let cap = selected.map_or(self.descriptors.len(), BTreeSet::len);
+        let mut readings = Vec::with_capacity(cap);
 
-    fn sample(&mut self) -> Vec<(u32, RawValue)> {
-        let mut readings = Vec::with_capacity(self.descriptors.len());
         if let Some(path) = &self.proc_stat_path {
-            if let Ok(raw) = fs::read_to_string(path) {
-                let stat = parse_proc_stat(&raw);
-                for source in &self.proc_stat_sources {
-                    let value = match source.metric {
-                        ProcStatMetric::CpuTime { index } => {
-                            stat.cpu_times.get(index).copied().flatten()
+            if self.proc_stat_sources.iter().any(|s| want(s.source_id)) {
+                if let Ok(raw) = fs::read_to_string(path) {
+                    let stat = parse_proc_stat(&raw);
+                    for source in &self.proc_stat_sources {
+                        if !want(source.source_id) {
+                            continue;
                         }
-                        ProcStatMetric::Scalar { key } => stat.scalars.get(key).copied(),
-                    };
-                    if let Some(value) = value.and_then(|value| i64::try_from(value).ok()) {
-                        readings.push((source.source_id, RawValue::I64(value)));
+                        let value = match source.metric {
+                            ProcStatMetric::CpuTime { index } => {
+                                stat.cpu_times.get(index).copied().flatten()
+                            }
+                            ProcStatMetric::Scalar { key } => stat.scalars.get(key).copied(),
+                        };
+                        if let Some(value) = value.and_then(|value| i64::try_from(value).ok()) {
+                            readings.push((source.source_id, RawValue::I64(value)));
+                        }
                     }
                 }
             }
         }
 
         if let Some((source_id, ref path)) = self.schedstat_source {
-            if let Ok(raw) = fs::read_to_string(path) {
-                if let Some(ns) =
-                    parse_schedstat_cpu_time_ns(&raw).and_then(|value| i64::try_from(value).ok())
-                {
-                    readings.push((source_id, RawValue::I64(ns)));
+            if want(source_id) {
+                if let Ok(raw) = fs::read_to_string(path) {
+                    if let Some(ns) = parse_schedstat_cpu_time_ns(&raw)
+                        .and_then(|value| i64::try_from(value).ok())
+                    {
+                        readings.push((source_id, RawValue::I64(ns)));
+                    }
                 }
             }
         }
 
         if let Some((source_id, ref path)) = self.root_cgroup_cpu_source {
-            if let Ok(raw) = fs::read_to_string(path) {
-                if let Some(ns) = parse_cgroup_cpu_usage_usec(&raw)
-                    .and_then(|us| us.checked_mul(1_000))
-                    .and_then(|value| i64::try_from(value).ok())
-                {
-                    readings.push((source_id, RawValue::I64(ns)));
+            if want(source_id) {
+                if let Ok(raw) = fs::read_to_string(path) {
+                    if let Some(ns) = parse_cgroup_cpu_usage_usec(&raw)
+                        .and_then(|us| us.checked_mul(1_000))
+                        .and_then(|value| i64::try_from(value).ok())
+                    {
+                        readings.push((source_id, RawValue::I64(ns)));
+                    }
                 }
             }
         }
 
         for source in &self.file_sources {
+            if !want(source.source_id) {
+                continue;
+            }
             let Ok(raw) = fs::read_to_string(&source.path) else {
                 continue;
             };
@@ -565,6 +577,27 @@ impl SampleBackend for LinuxOsBackend {
             }
         }
         readings
+    }
+}
+
+impl SampleBackend for LinuxOsBackend {
+    fn descriptors(&self) -> &[SourceDescriptor] {
+        &self.descriptors
+    }
+
+    fn sample(&mut self) -> Vec<(u32, RawValue)> {
+        self.sample_filtered(None)
+    }
+
+    fn sample_selected_acquired(&mut self, selected: &BTreeSet<u32>) -> Vec<AcquiredReading> {
+        let readings = self.sample_filtered(Some(selected));
+        let acquired_at = Instant::now();
+        readings
+            .into_iter()
+            .map(|(local_source_id, value)| {
+                AcquiredReading::new(local_source_id, value, acquired_at)
+            })
+            .collect()
     }
 }
 
@@ -948,6 +981,57 @@ mod tests {
             Some("system")
         );
         assert!(readings.contains(&(sys_cpu.local_source_id, RawValue::I64(4_623_150_000))));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn sample_selected_reads_only_subscribed_sources() {
+        let root = temp_root();
+        let proc_stat = root.join("stat");
+        fs::write(&proc_stat, "cpu  10 0 5 100 0 0 0 0\nctxt 555\n").unwrap();
+        let cg_cpu_stat = root.join("cpu.stat");
+        fs::write(&cg_cpu_stat, "usage_usec 2500\n").unwrap();
+        let freq_dir = root.join("cpu0/cpufreq");
+        fs::create_dir_all(&freq_dir).unwrap();
+        let freq_file = freq_dir.join("scaling_cur_freq");
+        fs::write(&freq_file, "2500000\n").unwrap();
+
+        let mut backend = LinuxOsBackend::new(
+            LinuxOsPaths {
+                proc_stat,
+                proc_schedstat: PathBuf::from("/nonexistent/schedstat"),
+                cgroup_cpu_stat: cg_cpu_stat,
+                cpu_root: root.clone(),
+                thermal_root: root.join("missing-thermal"),
+                wakeup_root: root.join("missing-wakeup-sources"),
+            },
+            "node-0",
+        )
+        .unwrap();
+
+        let sys_cpu_id = backend
+            .descriptors()
+            .iter()
+            .find(|s| s.source_path == "system/cpu/usage_ns")
+            .unwrap()
+            .local_source_id;
+        let ctxt_id = backend
+            .descriptors()
+            .iter()
+            .find(|s| s.source_path == "scheduler/context_switches")
+            .unwrap()
+            .local_source_id;
+        assert!(backend
+            .descriptors()
+            .iter()
+            .any(|s| s.source_path == "cpu/0/frequency"));
+
+        let selected: BTreeSet<u32> = [sys_cpu_id].into_iter().collect();
+        let readings = backend.sample_selected_acquired(&selected);
+        assert_eq!(readings.len(), 1);
+        assert_eq!(readings[0].local_source_id, sys_cpu_id);
+        assert_eq!(readings[0].value, RawValue::I64(2_500_000));
+        assert!(readings.iter().all(|r| r.local_source_id != ctxt_id));
         fs::remove_dir_all(root).unwrap();
     }
 }

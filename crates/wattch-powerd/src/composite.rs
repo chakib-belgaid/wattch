@@ -234,6 +234,47 @@ impl SampleBackend for CompositeBackend {
         }
         readings
     }
+
+    fn sample_selected_acquired(&mut self, selected: &BTreeSet<u32>) -> Vec<AcquiredReading> {
+        let mut readings = Vec::with_capacity(selected.len());
+        for child in &mut self.children {
+            let mut child_selected = BTreeSet::new();
+            for (&child_id, &composite_id) in child.id_map.iter().chain(child.dynamic_id_map.iter())
+            {
+                if selected.contains(&composite_id) {
+                    child_selected.insert(child_id);
+                }
+            }
+            if child_selected.is_empty() {
+                continue;
+            }
+            let mut seen_ids = BTreeSet::new();
+            for reading in child.backend.sample_selected_acquired(&child_selected) {
+                let child_id = reading.local_source_id;
+                let Some(composite_id) = child
+                    .id_map
+                    .get(&child_id)
+                    .or_else(|| child.dynamic_id_map.get(&child_id))
+                    .copied()
+                else {
+                    warn!(
+                        child_source_id = child_id,
+                        "raw backend returned an unadvertised source; skipping reading"
+                    );
+                    continue;
+                };
+                if !selected.contains(&composite_id) || !seen_ids.insert(composite_id) {
+                    continue;
+                }
+                let mut remapped =
+                    AcquiredReading::new(composite_id, reading.value, reading.acquired_at);
+                remapped.wrap_count = reading.wrap_count;
+                remapped.wrap_discontinuous = reading.wrap_discontinuous;
+                readings.push(remapped);
+            }
+        }
+        readings
+    }
 }
 
 #[cfg(test)]
@@ -533,5 +574,44 @@ mod tests {
 
         composite.end_capture();
         assert_eq!(composite.sample_acquired().len(), 2);
+    }
+
+    #[test]
+    fn sample_selected_skips_unselected_children() {
+        #[derive(Clone)]
+        struct CountingChild {
+            descriptors: Vec<SourceDescriptor>,
+            calls: Arc<AtomicUsize>,
+        }
+
+        impl SampleBackend for CountingChild {
+            fn descriptors(&self) -> &[SourceDescriptor] {
+                &self.descriptors
+            }
+            fn sample(&mut self) -> Vec<(u32, RawValue)> {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                vec![(1, RawValue::I64(7))]
+            }
+        }
+
+        let calls_a = Arc::new(AtomicUsize::new(0));
+        let calls_b = Arc::new(AtomicUsize::new(0));
+        let child_a = CountingChild {
+            descriptors: vec![descriptor("stub://node-0/a", "a")],
+            calls: Arc::clone(&calls_a),
+        };
+        let child_b = CountingChild {
+            descriptors: vec![descriptor("stub://node-0/b", "b")],
+            calls: Arc::clone(&calls_b),
+        };
+        let mut composite =
+            CompositeBackend::new(vec![Box::new(child_a), Box::new(child_b)]).unwrap();
+
+        let only_a: BTreeSet<u32> = [1].into_iter().collect();
+        let readings = composite.sample_selected_acquired(&only_a);
+        assert_eq!(readings.len(), 1);
+        assert_eq!(readings[0].local_source_id, 1);
+        assert_eq!(calls_a.load(Ordering::SeqCst), 1);
+        assert_eq!(calls_b.load(Ordering::SeqCst), 0);
     }
 }

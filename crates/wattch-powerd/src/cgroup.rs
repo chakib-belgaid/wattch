@@ -72,6 +72,11 @@ enum ActiveSwitchBackend {
     Proc,
     #[cfg(target_os = "linux")]
     Perf(linux_perf::PerfSwitchPair),
+    /// Perf tracepoint was disabled after exceeding the switch-rate ceiling.
+    /// Stops emitting `perf_filtered` switch counters rather than mixing `/proc`
+    /// total-switch counters under the same advertised source IDs.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    Tripped,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -337,7 +342,7 @@ impl SampleBackend for CgroupTelemetryBackend {
         #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
         let mut tripped_ceiling = false;
         let switch_pair: Option<(u64, u64)> = match &mut active.switch_backend {
-            ActiveSwitchBackend::Off => None,
+            ActiveSwitchBackend::Off | ActiveSwitchBackend::Tripped => None,
             ActiveSwitchBackend::Proc => {
                 let cg_sw =
                     read_proc_cgroup_voluntary_switches(&active.path, &self.config.proc_root);
@@ -404,8 +409,10 @@ impl SampleBackend for CgroupTelemetryBackend {
 
         if tripped_ceiling {
             active.high_switch_rate = true;
-            // Drop perf fds immediately to prevent Exp 15 high-rate overhead on subsequent reads.
-            active.switch_backend = ActiveSwitchBackend::Proc;
+            // Drop perf fds immediately to prevent Exp 15 high-rate overhead on subsequent reads,
+            // and stop emitting switch counters under the `perf_filtered` descriptor IDs so raw
+            // consumers never see mixed `/proc` total-switch deltas under unchanged metadata.
+            active.switch_backend = ActiveSwitchBackend::Tripped;
         }
 
         if let Some((cg_sw, sys_sw)) = switch_pair {
@@ -504,7 +511,6 @@ mod linux_perf {
     const PERF_FLAG_PID_CGROUP: libc::c_ulong = 1 << 2;
     const PERF_FLAG_FD_CLOEXEC: libc::c_ulong = 1 << 3;
     const PERF_EVENT_IOC_ENABLE: libc::c_ulong = 0x2400;
-    const PERF_EVENT_IOC_RESET: libc::c_ulong = 0x2403;
     // _IOW('$', 6, char *) on x86_64/arm64 Linux = 0x40082406
     const PERF_EVENT_IOC_SET_FILTER: libc::c_ulong = 0x4008_2406;
 
@@ -647,8 +653,9 @@ mod linux_perf {
             unsafe { libc::close(fd) };
             return Err(format!("PERF_EVENT_IOC_SET_FILTER failed: {err}"));
         }
+        // Freshly opened `disabled = 1` tracepoint fds start at 0, so a separate
+        // `PERF_EVENT_IOC_RESET` ioctl is redundant and would fire 32 extra cross-CPU IPIs.
         unsafe {
-            libc::ioctl(fd, PERF_EVENT_IOC_RESET, 0);
             libc::ioctl(fd, PERF_EVENT_IOC_ENABLE, 0);
         }
         Ok(fd)
@@ -946,5 +953,43 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn tripped_backend_stops_emitting_switch_counters_and_keeps_high_switch_rate() {
+        let root = unique_tmp("tripped");
+        let leaf = root.join("leaf");
+        fs::create_dir_all(&leaf).unwrap();
+        fs::write(leaf.join("cpu.stat"), "usage_usec 1234\n").unwrap();
+
+        let mut backend = CgroupTelemetryBackend::new(CgroupTelemetryConfig {
+            node_id: "test-node".to_string(),
+            cgroup_root: root.clone(),
+            proc_root: root.join("proc"),
+            switch_mode: CgroupSwitchMode::Proc,
+            switch_rate_ceiling_hz: DEFAULT_SWITCH_RATE_CEILING_HZ,
+        });
+        let descs = backend
+            .configure_cgroup(Some(leaf.to_str().unwrap()))
+            .unwrap();
+        assert_eq!(descs.len(), 4);
+
+        // Simulate post-trip state: backend must stop emitting switch counters under
+        // the existing perf_filtered/proc descriptor IDs while continuing cpu_ns & high_switch_rate=1.
+        let active = backend.active.as_mut().unwrap();
+        active.high_switch_rate = true;
+        active.switch_backend = ActiveSwitchBackend::Tripped;
+
+        let readings = backend.sample();
+        assert!(readings.contains(&(SRC_CGROUP_CPU_NS, RawValue::I64(1_234_000))));
+        assert!(readings.contains(&(SRC_HIGH_SWITCH_RATE, RawValue::I64(1))));
+        assert!(readings
+            .iter()
+            .all(|(id, _)| *id != SRC_CGROUP_VOL_SWITCHES));
+        assert!(readings
+            .iter()
+            .all(|(id, _)| *id != SRC_SYSTEM_VOL_SWITCHES));
+
+        fs::remove_dir_all(&root).unwrap();
     }
 }

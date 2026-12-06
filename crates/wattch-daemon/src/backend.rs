@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::time::Instant;
 use wattch_core::{RawValue, SourceDescriptor};
 
@@ -93,6 +94,14 @@ pub trait SampleBackend: Send {
                 AcquiredReading::new(local_source_id, value, acquired_at)
             })
             .collect()
+    }
+
+    /// Read raw values with their acquisition instants restricted to `selected`
+    /// `local_source_id`s. Backends with many OS/sysfs files override this so
+    /// unsubscribed sources incur zero syscalls on milestone or guard reads.
+    fn sample_selected_acquired(&mut self, selected: &BTreeSet<u32>) -> Vec<AcquiredReading> {
+        let _ = selected;
+        self.sample_acquired()
     }
 }
 

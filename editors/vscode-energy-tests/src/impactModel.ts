@@ -43,9 +43,11 @@ export interface ImpactRecord {
 
 export interface CompareArmSummary {
   count: number;
+  usableCount: number;
   validCount: number;
   degradedCount: number;
   invalidCount: number;
+  failedExitCount: number;
   impactJ: number | null;
   impactW: number | null;
   levelImpactJ: number | null;
@@ -59,6 +61,8 @@ export interface ImpactCompareReport {
   cmdA: string;
   cmdB: string;
   modelPath: string | null;
+  comparisonValid: boolean;
+  comparisonReasons: string[];
   summary: {
     a: CompareArmSummary;
     b: CompareArmSummary;
@@ -192,11 +196,16 @@ export function parseImpactRecord(stdout: string): ImpactRecord {
 
 function parseArmSummary(raw: any): CompareArmSummary {
   const obj = typeof raw === "object" && raw !== null ? raw : {};
+  const count = Number(obj.count ?? 0);
+  const invalidCount = Number(obj.invalid_count ?? 0);
+  const failedExitCount = Number(obj.failed_exit_count ?? 0);
   return {
-    count: Number(obj.count ?? 0),
+    count,
+    usableCount: Number(obj.usable_count ?? Math.max(0, count - invalidCount - failedExitCount)),
     validCount: Number(obj.valid_count ?? 0),
     degradedCount: Number(obj.degraded_count ?? 0),
-    invalidCount: Number(obj.invalid_count ?? 0),
+    invalidCount,
+    failedExitCount,
     impactJ: numOrNull(obj.impact_j),
     impactW: numOrNull(obj.impact_w),
     levelImpactJ: numOrNull(obj.level_impact_j),
@@ -216,15 +225,28 @@ export function parseCompareReport(stdout: string): ImpactCompareReport {
     index: Number(r.index ?? 0),
   }));
   const delta = d.delta ?? {};
+  const sumA = parseArmSummary(d.summary?.a);
+  const sumB = parseArmSummary(d.summary?.b);
+  const comparisonReasons = Array.isArray(d.comparison_reasons)
+    ? d.comparison_reasons.map(String)
+    : [];
+  const defaultValid =
+    sumA.failedExitCount === 0 &&
+    sumB.failedExitCount === 0 &&
+    Number(delta.total_pairs ?? 0) > 0 &&
+    numOrNull(delta.impact_j) !== null;
   return {
     design: String(d.design ?? "ABBA"),
     abbaBlocks: Number(d.abba_blocks ?? 1),
     cmdA: String(d.cmd_a ?? ""),
     cmdB: String(d.cmd_b ?? ""),
     modelPath: typeof d.model_path === "string" ? d.model_path : null,
+    comparisonValid:
+      typeof d.comparison_valid === "boolean" ? d.comparison_valid : defaultValid,
+    comparisonReasons,
     summary: {
-      a: parseArmSummary(d.summary?.a),
-      b: parseArmSummary(d.summary?.b),
+      a: sumA,
+      b: sumB,
     },
     delta: {
       impactJ: numOrNull(delta.impact_j),

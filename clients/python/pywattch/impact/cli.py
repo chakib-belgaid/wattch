@@ -115,14 +115,18 @@ def _format_compare_text(report: dict[str, Any]) -> str:
     delta = report["delta"]
     pct = _fmt_opt(delta["pct_change_j"], "+.1f", "%")
     est_label = "drift_adjusted" if report.get("model_path") is not None else "level"
+    status = "VALID" if report.get("comparison_valid", True) else "INVALID"
+    reasons = report.get("comparison_reasons") or []
     lines = [
-        f"wattch-impact compare (ABBA x {report['abba_blocks']}, {len(report['runs'])} runs)",
+        f"wattch-impact compare [{status}] (ABBA x {report['abba_blocks']}, {len(report['runs'])} runs)",
         f"  A: {report['cmd_a']}",
-        f"     median {est_label}: {_fmt_opt(sa['impact_j'], '+.2f', ' J')}  ({_fmt_opt(sa['impact_w'], '+.2f', ' W')}, {sa['duration_s']:.2f} s, valid {sa['valid_count']}/{sa['count']}, usable {sa['usable_count']}/{sa['count']})",
+        f"     median {est_label}: {_fmt_opt(sa['impact_j'], '+.2f', ' J')}  ({_fmt_opt(sa['impact_w'], '+.2f', ' W')}, {sa['duration_s']:.2f} s, valid {sa['valid_count']}/{sa['count']}, usable {sa['usable_count']}/{sa['count']}, failed_exit {sa.get('failed_exit_count', 0)})",
         f"  B: {report['cmd_b']}",
-        f"     median {est_label}: {_fmt_opt(sb['impact_j'], '+.2f', ' J')}  ({_fmt_opt(sb['impact_w'], '+.2f', ' W')}, {sb['duration_s']:.2f} s, valid {sb['valid_count']}/{sb['count']}, usable {sb['usable_count']}/{sb['count']})",
+        f"     median {est_label}: {_fmt_opt(sb['impact_j'], '+.2f', ' J')}  ({_fmt_opt(sb['impact_w'], '+.2f', ' W')}, {sb['duration_s']:.2f} s, valid {sb['valid_count']}/{sb['count']}, usable {sb['usable_count']}/{sb['count']}, failed_exit {sb.get('failed_exit_count', 0)})",
         f"  delta (B - A): {_fmt_opt(delta['impact_j'], '+.2f', ' J')} ({pct})  |  {_fmt_opt(delta['impact_w'], '+.2f', ' W')}  |  B lower {delta['b_lower_pairs']}/{delta['total_pairs']} pairs",
     ]
+    if reasons:
+        lines.append(f"  reasons: {', '.join(reasons)}")
     return "\n".join(lines)
 
 
@@ -595,36 +599,54 @@ def _cmd_compare(args: argparse.Namespace) -> int:
 
     sum_a = _summarize_arm(recs_a)
     sum_b = _summarize_arm(recs_b)
-    d_j = (
-        sum_b["impact_j"] - sum_a["impact_j"]
-        if (sum_a["impact_j"] is not None and sum_b["impact_j"] is not None)
-        else None
-    )
-    d_w = (
-        sum_b["impact_w"] - sum_a["impact_w"]
-        if (sum_a["impact_w"] is not None and sum_b["impact_w"] is not None)
-        else None
-    )
-    pct_j = (
-        (100.0 * d_j / abs(sum_a["impact_j"]))
-        if (d_j is not None and sum_a["impact_j"] is not None and abs(sum_a["impact_j"]) > 1e-6)
-        else None
-    )
+    failed_any = (sum_a["failed_exit_count"] > 0) or (sum_b["failed_exit_count"] > 0)
+    comparison_reasons: list[str] = []
+    if failed_any:
+        comparison_reasons.append("workload_failed_exit")
+    if (sum_a["invalid_count"] > 0) or (sum_b["invalid_count"] > 0):
+        comparison_reasons.append("invalid_measurements_excluded")
 
     usable_pairs = 0
     b_lower = 0
-    for (ra, eca), (rb, ecb) in zip(recs_a, recs_b):
-        if (
-            eca == 0
-            and ecb == 0
-            and ra.validity != ValidityStatus.INVALID
-            and rb.validity != ValidityStatus.INVALID
-            and ra.drift_adjusted.impact_j is not None
-            and rb.drift_adjusted.impact_j is not None
-        ):
-            usable_pairs += 1
-            if rb.drift_adjusted.impact_j < ra.drift_adjusted.impact_j:
-                b_lower += 1
+    if not failed_any:
+        for (ra, eca), (rb, ecb) in zip(recs_a, recs_b):
+            if (
+                eca == 0
+                and ecb == 0
+                and ra.validity != ValidityStatus.INVALID
+                and rb.validity != ValidityStatus.INVALID
+                and ra.drift_adjusted.impact_j is not None
+                and rb.drift_adjusted.impact_j is not None
+            ):
+                usable_pairs += 1
+                if rb.drift_adjusted.impact_j < ra.drift_adjusted.impact_j:
+                    b_lower += 1
+
+    if failed_any:
+        d_j = None
+        d_w = None
+        pct_j = None
+    else:
+        d_j = (
+            sum_b["impact_j"] - sum_a["impact_j"]
+            if (sum_a["impact_j"] is not None and sum_b["impact_j"] is not None)
+            else None
+        )
+        d_w = (
+            sum_b["impact_w"] - sum_a["impact_w"]
+            if (sum_a["impact_w"] is not None and sum_b["impact_w"] is not None)
+            else None
+        )
+        pct_j = (
+            (100.0 * d_j / abs(sum_a["impact_j"]))
+            if (d_j is not None and sum_a["impact_j"] is not None and abs(sum_a["impact_j"]) > 1e-6)
+            else None
+        )
+
+    if usable_pairs == 0 or d_j is None:
+        comparison_reasons.append("insufficient_usable_pairs")
+
+    comparison_valid = (not failed_any) and (usable_pairs >= 1) and (d_j is not None)
 
     report: dict[str, Any] = {
         "schema_version": CLI_SCHEMA_VERSION,
@@ -633,6 +655,8 @@ def _cmd_compare(args: argparse.Namespace) -> int:
         "cmd_a": args.cmd_a,
         "cmd_b": args.cmd_b,
         "model_path": str(model_path) if model_path is not None else None,
+        "comparison_valid": comparison_valid,
+        "comparison_reasons": comparison_reasons,
         "summary": {"a": sum_a, "b": sum_b},
         "delta": {
             "impact_j": d_j,
@@ -651,7 +675,7 @@ def _cmd_compare(args: argparse.Namespace) -> int:
         print(_format_compare_text(report))
     else:
         print(encoded)
-    return 0
+    return 0 if comparison_valid else 2
 
 
 def main(argv: list[str] | None = None) -> int:

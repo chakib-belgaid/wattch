@@ -196,6 +196,32 @@ class SourceMap:
             sys_cpu_usage_ns=by_path.get("system/cpu/usage_ns"),
         )
 
+    def required_static_source_ids(self, *, include_cstate_usage: bool = False) -> list[int]:
+        """Minimal static `local_source_id`s needed by `ImpactRunner` / `calibrate_host`.
+
+        Subscribing only to this set lets `wattch-powerd` skip ~210+ unrelated
+        OS/sysfs files (`scaling_cur_freq`, `cpuidle`, `thermal_*`, `wakeup_*`)
+        on every milestone and `GUARD_CHECK` RPC. Dynamic per-capture cgroup
+        sources are automatically added by the daemon when `cgroup_path` is set.
+        """
+        ids: list[int] = []
+        for desc in (
+            self.pkg_energy,
+            self.schedstat_cpu_ns,
+            self.sys_cpu_usage_ns,
+            self.sys_ctxt_switches,
+            self.gpu_power,
+            self.ane_power,
+            self.elapsed_ns,
+        ):
+            if desc is not None and desc.local_source_id not in ids:
+                ids.append(desc.local_source_id)
+        if include_cstate_usage:
+            for desc in self.cstate_usage:
+                if desc.local_source_id not in ids:
+                    ids.append(desc.local_source_id)
+        return ids
+
 
 def _sample_by_id(batch: RawSampleBatch) -> dict[int, RawSample]:
     return {s.source_id: s for s in batch.samples}
@@ -818,10 +844,12 @@ class ImpactRunner:
                         else None
                     )
                 else:
+                    req_source_ids = static_smap.required_static_source_ids()
                     try:
                         ack = client.start_capture(
                             rid,
                             interval_ms=0,
+                            source_ids=req_source_ids,
                             event_reads=True,
                             cgroup_path=cg_wire_path,
                             on_raw_batch=on_raw_batch,
@@ -835,6 +863,7 @@ class ImpactRunner:
                             ack = client.start_capture(
                                 rid,
                                 interval_ms=0,
+                                source_ids=req_source_ids,
                                 event_reads=True,
                                 cgroup_path=None,
                                 on_raw_batch=on_raw_batch,
@@ -852,27 +881,39 @@ class ImpactRunner:
                     last_stamp_t = time.monotonic()
                     min_stamp_gap_s = 0.015
 
-                    def stamp(event_id: str, kind: str) -> RawSampleBatch:
+                    def stamp(
+                        event_id: str,
+                        kind: str,
+                        *,
+                        require_fresh_after: int | None = None,
+                    ) -> RawSampleBatch:
                         nonlocal last_stamp_t
-                        gap = time.monotonic() - last_stamp_t
-                        if gap < min_stamp_gap_s:
-                            time.sleep(min_stamp_gap_s - gap)
-                        ev_ack = client.record_event(rid, event_id, kind)
-                        last_stamp_t = time.monotonic()
-                        if ev_ack.event.read is not None:
-                            bseq = ev_ack.event.read.batch_sequence_no
-                            batch = batches.get(bseq)
-                            if batch is None:
-                                raise RuntimeError(
-                                    f"missing RawSampleBatch {bseq} for milestone {kind}"
-                                )
-                            return batch
-                        if batch_order:
-                            # Daemon throttled an event read because a batch was just acquired
-                            # within min_interval_ms (e.g. opening batch or sub-10ms target).
-                            return batches[batch_order[-1]]
+                        for attempt in range(5):
+                            gap = time.monotonic() - last_stamp_t
+                            if gap < min_stamp_gap_s:
+                                time.sleep(min_stamp_gap_s - gap)
+                            ev_id = event_id if attempt == 0 else f"{event_id}-r{attempt}"
+                            ev_ack = client.record_event(rid, ev_id, kind)
+                            last_stamp_t = time.monotonic()
+                            if ev_ack.event.read is not None:
+                                bseq = ev_ack.event.read.batch_sequence_no
+                                batch = batches.get(bseq)
+                                if batch is None:
+                                    raise RuntimeError(
+                                        f"missing RawSampleBatch {bseq} for milestone {kind}"
+                                    )
+                                if require_fresh_after is None or bseq > require_fresh_after:
+                                    return batch
+                            elif require_fresh_after is None and batch_order:
+                                # Non-boundary read (e.g. GUARD_CHECK or suppressed RPC):
+                                # return latest batch without retrying.
+                                return batches[batch_order[-1]]
+                            # Daemon throttled a boundary milestone read (e.g. sub-10ms command
+                            # like `/bin/true`): wait past min_interval_ms and retry with a
+                            # fresh event_id so start/end never alias to the same batch.
+                            time.sleep(0.020)
                         raise RuntimeError(
-                            f"daemon did not attach an EventRead to milestone {kind}"
+                            f"daemon did not attach a fresh EventRead to milestone {kind}"
                         )
 
                     pre_batch: RawSampleBatch | None = None
@@ -880,7 +921,13 @@ class ImpactRunner:
                         pre_batch = stamp("pre-start", "PRE_WINDOW_START")
                         time.sleep(pre_s)
 
-                    spawn_batch = stamp("target-spawn", "TARGET_SPAWN")
+                    spawn_batch = stamp(
+                        "target-spawn",
+                        "TARGET_SPAWN",
+                        require_fresh_after=(
+                            pre_batch.batch_sequence_no if pre_batch is not None else None
+                        ),
+                    )
 
                     preexec: Callable[[], None] | None = None
                     if resolved_cg is not None:
@@ -929,12 +976,20 @@ class ImpactRunner:
                         proc.wait()
 
                     exit_code = int(proc.returncode or 0)
-                    exit_batch = stamp("target-exit", "TARGET_EXIT")
+                    exit_batch = stamp(
+                        "target-exit",
+                        "TARGET_EXIT",
+                        require_fresh_after=spawn_batch.batch_sequence_no,
+                    )
 
                     post_batch: RawSampleBatch | None = None
                     if post_s > 0.0:
                         time.sleep(post_s)
-                        post_batch = stamp("recovery-end", "RECOVERY_END")
+                        post_batch = stamp(
+                            "recovery-end",
+                            "RECOVERY_END",
+                            require_fresh_after=exit_batch.batch_sequence_no,
+                        )
 
                     client.stop_capture(rid)
 
@@ -1360,10 +1415,12 @@ def calibrate_host(
                     if progress_cb is not None:
                         progress_cb(pt)
             else:
+                req_source_ids = static_smap.required_static_source_ids()
                 try:
                     ack = client.start_capture(
                         rid,
                         interval_ms=0,
+                        source_ids=req_source_ids,
                         event_reads=True,
                         cgroup_path=cg_wire_path,
                         on_raw_batch=on_raw_batch,
@@ -1374,6 +1431,7 @@ def calibrate_host(
                         ack = client.start_capture(
                             rid,
                             interval_ms=0,
+                            source_ids=req_source_ids,
                             event_reads=True,
                             cgroup_path=None,
                             on_raw_batch=on_raw_batch,
