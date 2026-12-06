@@ -1327,3 +1327,73 @@ def test_cli_compare_rejects_failed_workloads_and_excludes_invalid(monkeypatch, 
     assert out3["delta"]["impact_j"] is None
     assert out3["delta"]["impact_w"] is None
     assert out3["delta"]["pct_change_j"] is None
+
+
+def test_cli_run_budget_rejects_failed_workload(monkeypatch, capsys):
+    import json
+    from types import SimpleNamespace
+    from pywattch.impact import cli as cli_mod
+    from pywattch.impact.schema import EstimatePair, ImpactRecord, ValidityStatus
+
+    def _mk_rec(imp_j, validity=ValidityStatus.VALID):
+        pair = EstimatePair(baseline_w=3.0, impact_w=imp_j / 2.0, impact_j=imp_j, uncertainty_w=0.1)
+        return ImpactRecord(
+            run_id="r-budget",
+            boundary="pkg",
+            claim_wording="ok",
+            duration_s=2.0,
+            measured_pkg_w=3.0 + imp_j / 2.0,
+            measured_pkg_j=6.0 + imp_j,
+            level=pair,
+            drift_adjusted=pair,
+            validity=validity,
+            reasons=[] if validity == ValidityStatus.VALID else ["wrap_discontinuous"],
+            anchor_w=0.0,
+            raw_anchor_gap_w=0.0,
+            model_anchor_gap_w=0.0,
+            ood_distance=0.1,
+            ood_threshold=3.0,
+            in_calibrated_range=True,
+            estimator_version="0.4.2-alpha",
+            model_digest="abc",
+            observer_cost_w=0.0,
+            target_counters={},
+        )
+
+    # Non-zero target exit under budget must NOT pass the budget gate
+    class FakeRunnerFail:
+        def __init__(self, **_kw):
+            pass
+
+        def run_command(self, *_a, **_kw):
+            return SimpleNamespace(record=_mk_rec(1.0), exit_code=1, cgroup_path=None)
+
+    monkeypatch.setattr(cli_mod, "ImpactRunner", FakeRunnerFail)
+    rc_fail = cli_mod.main(["run", "--no-model", "--budget-j", "10.0", "--format", "json", "--", "false"])
+    out_fail = json.loads(capsys.readouterr().out)
+    assert rc_fail == 2
+    assert out_fail["budget_passed"] is False
+    assert out_fail["budget_reason"] == "workload_failed_exit"
+    assert out_fail["exit_code"] == 1
+
+    # Successful exit under budget passes
+    class FakeRunnerOk:
+        def __init__(self, **_kw):
+            pass
+
+        def run_command(self, *_a, **_kw):
+            return SimpleNamespace(record=_mk_rec(4.0), exit_code=0, cgroup_path=None)
+
+    monkeypatch.setattr(cli_mod, "ImpactRunner", FakeRunnerOk)
+    rc_ok = cli_mod.main(["run", "--no-model", "--budget-j", "10.0", "--format", "json", "--", "true"])
+    out_ok = json.loads(capsys.readouterr().out)
+    assert rc_ok == 0
+    assert out_ok["budget_passed"] is True
+    assert "budget_reason" not in out_ok
+
+    # Text formatting prints FAIL reason instead of OVER BUDGET on failed exit
+    monkeypatch.setattr(cli_mod, "ImpactRunner", FakeRunnerFail)
+    rc_txt = cli_mod.main(["run", "--no-model", "--budget-j", "10.0", "--format", "text", "--", "false"])
+    txt = capsys.readouterr().out
+    assert rc_txt == 2
+    assert "FAIL (workload_failed_exit)" in txt

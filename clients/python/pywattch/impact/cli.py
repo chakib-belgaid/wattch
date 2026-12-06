@@ -101,7 +101,12 @@ def _format_record_text(payload: dict[str, Any]) -> str:
     if extras:
         lines.append("  counters : " + "  ".join(extras))
     if payload.get("budget_joules") is not None:
-        st = "PASS" if payload.get("budget_passed") else "OVER BUDGET"
+        if payload.get("budget_passed"):
+            st = "PASS"
+        elif payload.get("budget_reason"):
+            st = f"FAIL ({payload['budget_reason']})"
+        else:
+            st = "OVER BUDGET"
         lines.append(
             f"  budget   : {st} (limit {payload['budget_joules']:.2f} J)"
         )
@@ -283,7 +288,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--budget-j",
         type=float,
         default=None,
-        help="Optional energy budget in Joules (exits 1 if exceeded, 2 if INVALID).",
+        help="Optional energy budget in Joules (exits 1 if exceeded, 2 if INVALID or target fails).",
     )
     run.add_argument(
         "--format",
@@ -500,8 +505,13 @@ def _cmd_run(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
     rc = 2 if res.record.validity == ValidityStatus.INVALID else 0
     if args.budget_j is not None:
         payload["budget_joules"] = args.budget_j
-        if res.record.validity == ValidityStatus.INVALID:
+        if res.exit_code != 0:
             payload["budget_passed"] = False
+            payload["budget_reason"] = "workload_failed_exit"
+            rc = 2
+        elif res.record.validity == ValidityStatus.INVALID:
+            payload["budget_passed"] = False
+            payload["budget_reason"] = "invalid_measurement"
             rc = 2
         else:
             est_j = (
