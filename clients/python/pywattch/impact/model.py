@@ -374,10 +374,10 @@ class LocalKnnBackgroundModel:
     ) -> list[dict[str, Any]]:
         """Report leave-one-out calibration support coverage per `cpu_frac` band.
 
-        Uses leave-one-out (`exclude_idx=i`) and checks `max(local_std_w, local_tail_w) <=
-        max_local_std_w` (matching `ImpactEstimator`'s abstention gate) so neither self-neighbor
-        optimism nor `< 50%` multimodal splits inflate reported coverage. Points with
-        `cpu_frac is None` are excluded rather than coerced to `0.0`.
+        Uses leave-one-out (`exclude_idx=i`) and checks `max(local_std_w, local_tail_w,
+        loo_err) <= max_local_std_w` (strict LOO counterpart of `ImpactEstimator`'s abstention
+        gate) so neither self-neighbor optimism nor `< 50%` multimodal splits inflate reported
+        coverage. Points with `cpu_frac is None` are excluded rather than coerced to `0.0`.
         """
         if not self.is_fitted:
             raise UncalibratedModelError("LocalKnnBackgroundModel is not fitted")

@@ -923,6 +923,7 @@ class ImpactRunner:
                                         waiter.wait_exit()
                                         break
                                 wait_s = min(2.0, wait_s * 2.0)
+                            waiter_backend = waiter.backend
                     else:
                         waiter_backend = "blocking"
                         proc.wait()
