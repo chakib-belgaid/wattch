@@ -1670,3 +1670,61 @@ def test_post_anchor_omitted_when_target_descendants_remain_active(tmp_path, mon
     assert res.post_metrics is None
     assert abs(res.record.level.baseline_w - 10.0) < 1e-6
     assert abs(res.record.level.impact_w - 4.0) < 1e-6
+
+
+def test_multimodal_spread_checks_ties_beyond_k():
+    # 12 idle points (5 W) + 12 identical-feature points at 15 W + 12 at 35 W (total 24 ties > k=10).
+    pts = [CalibrationPoint(wake_s=5.0, pkg_w=5.0, cpu_frac=0.001, label=f"idle-{i}") for i in range(12)]
+    pts += [CalibrationPoint(wake_s=500.0, pkg_w=15.0, cpu_frac=0.25, label=f"lo-{i}") for i in range(12)]
+    pts += [CalibrationPoint(wake_s=500.0, pkg_w=35.0, cpu_frac=0.25, label=f"hi-{i}") for i in range(12)]
+    model = LocalKnnBackgroundModel(k=10).fit(pts)
+    pred = model.predict(RestFeatures(wake_s=500.0, cpu_frac=0.25))
+    assert pred.local_tail_w >= 10.0
+
+    est = ImpactEstimator(model=model, max_local_std_w=5.0)
+    obs = RunObservation(
+        run_id="tie-multimodal",
+        target_duration_s=1.0,
+        target_pkg_w=40.0,
+        during_rest=RestFeatures(wake_s=500.0, cpu_frac=0.25),
+        pre=BackgroundSlice(pkg_w=5.0, duration_s=1.0, rest=RestFeatures(wake_s=5.0, cpu_frac=0.001)),
+        post=BackgroundSlice(pkg_w=5.0, duration_s=1.0, rest=RestFeatures(wake_s=5.0, cpu_frac=0.001)),
+    )
+    rec = est.estimate(obs)
+    assert rec.validity == ValidityStatus.DEGRADED
+    assert "calibration_high_variance" in rec.reasons
+
+
+def test_transient_cgroup_falls_back_to_delegated_current_cgroup(tmp_path, monkeypatch):
+    from pathlib import Path
+    from pywattch.impact import runner as runner_mod
+
+    # Parent (/sys/fs/cgroup/user.slice) is unwritable, but current delegated cgroup
+    # (/sys/fs/cgroup/user.slice/delegated) IS writable.
+    parent_dir = tmp_path / "user.slice"
+    delegated_dir = parent_dir / "delegated"
+    delegated_dir.mkdir(parents=True)
+    fake_proc_cg = tmp_path / "self_cgroup"
+    fake_proc_cg.write_text("0::/user.slice/delegated\n", encoding="utf-8")
+
+    monkeypatch.setattr(runner_mod, "CGROUP_ROOT", tmp_path)
+    orig_path_cls = Path
+    orig_mkdir = Path.mkdir
+
+    def _fake_mkdir(self, mode=0o777, parents=False, exist_ok=False):
+        if self.parent in (parent_dir, tmp_path):
+            raise PermissionError("admin-owned parent")
+        orig_mkdir(self, mode=mode, parents=parents, exist_ok=exist_ok)
+        if self.parent == delegated_dir:
+            (self / "cpu.stat").write_text("usage_usec 0\n", encoding="utf-8")
+            (self / "cgroup.procs").write_text("", encoding="utf-8")
+
+    monkeypatch.setattr(Path, "mkdir", _fake_mkdir)
+    monkeypatch.setattr(
+        runner_mod,
+        "Path",
+        lambda p: fake_proc_cg if str(p) == "/proc/self/cgroup" else orig_path_cls(p),
+    )
+    cg = runner_mod._try_create_transient_cgroup("deleg-run")
+    assert cg is not None
+    assert cg.parent == delegated_dir

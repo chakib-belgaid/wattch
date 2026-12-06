@@ -319,15 +319,20 @@ class LocalKnnBackgroundModel:
             else 0.0
         )
         local_std = math.hypot(robust_sigma, local_loo)
-        # Worst-case residual among close neighbors (`d <= max(bandwidth, 1.15 * nearest_dist)`):
-        # catches `< 50%` multimodal HWP frequency splits at identical/near-identical features
-        # where weighted-median MAD stays near zero.
+        # Worst-case residual among all close calibration points (`d <= max(bandwidth, 1.15 * nearest_dist)`),
+        # including ties beyond the `k` regression neighbors so >k duplicate-feature points cannot hide a mode.
         close_rad = max(self.bandwidth, nearest_dist * 1.15 + 1e-6)
-        close_res = [
-            abs_r
-            for (abs_r, _), (d, _) in zip(res_pairs, top)
-            if d <= close_rad
-        ]
+        close_res: list[float] = []
+        for d, idx in neighbors:
+            if d > close_rad:
+                break
+            if beta is not None and math.isfinite(beta[0]):
+                yhat = beta[0] + sum(
+                    beta[j + 1] * (self._x_std[idx][j] - x_reg[j]) for j in range(dim)
+                )
+            else:
+                yhat = pred
+            close_res.append(abs(self._y[idx] - yhat))
         local_tail = max(close_res) if close_res else 0.0
         return pred, local_std, local_tail, nearest_dist, k_eff
 

@@ -537,12 +537,18 @@ def _try_create_transient_cgroup(run_id: str) -> Path | None:
                 parts = line.split(":", 2)
                 if len(parts) == 3 and parts[0] == "0":
                     rel = parts[2].lstrip("/")
-                    parent = (CGROUP_ROOT / rel).parent if rel else CGROUP_ROOT
-                    candidates.append(parent / safe_name)
+                    cur_dir = (CGROUP_ROOT / rel) if rel else CGROUP_ROOT
+                    parent = cur_dir.parent if rel else CGROUP_ROOT
+                    for base in (parent, cur_dir):
+                        cand_path = base / safe_name
+                        if cand_path not in candidates:
+                            candidates.append(cand_path)
         except OSError:
             pass
     # 2. Try top-level under /sys/fs/cgroup (works when running as root).
-    candidates.append(CGROUP_ROOT / safe_name)
+    root_cand = CGROUP_ROOT / safe_name
+    if root_cand not in candidates:
+        candidates.append(root_cand)
 
     for cand in candidates:
         try:
