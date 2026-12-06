@@ -300,6 +300,10 @@ def test_impact_runner_and_cli_end_to_end(tmp_path, capsys):
     model_path = tmp_path / "model.json"
     LocalKnnBackgroundModel(k=5).fit(_calibration_bank()).save(model_path)
 
+    fake_cg = tmp_path / "leaf"
+    fake_cg.mkdir()
+    (fake_cg / "cgroup.procs").write_text("", encoding="utf-8")
+
     daemon = FakeDaemon(descriptors=descriptors, value_fn=value_fn)
     daemon.dynamic_descriptors = dynamic_descriptors
     try:
@@ -311,7 +315,7 @@ def test_impact_runner_and_cli_end_to_end(tmp_path, capsys):
             [sys.executable, "-c", "import time; time.sleep(0.15)"],
             pre_s=0.10,
             post_s=0.10,
-            cgroup_path="/wattch-test/leaf",
+            cgroup_path=str(fake_cg),
             guard_check_s=None,
         )
         assert res.exit_code == 0
@@ -334,7 +338,7 @@ def test_impact_runner_and_cli_end_to_end(tmp_path, capsys):
                 "--post-s",
                 "0.08",
                 "--cgroup-path",
-                "/wattch-test/leaf",
+                str(fake_cg),
                 "--guard-check-s",
                 "0",
                 "--output",
@@ -1278,12 +1282,17 @@ def test_cli_compare_rejects_failed_workloads_and_excludes_invalid(monkeypatch, 
     assert out["delta"]["impact_j"] is None
     assert out["summary"]["b"]["failed_exit_count"] == 2
 
-    # Case 2: All runs exit 0, one B run is INVALID -> excluded from median & pairs
+    # Case 2: 2 ABBA blocks where block 2 has one INVALID run -> entire incomplete block 2
+    # is excluded so temporal drift in block 2 (100 J) cannot skew the balanced delta (-2 J).
     seq_inv = iter([
         SimpleNamespace(record=_mk_rec("a1", 10.0), exit_code=0),
         SimpleNamespace(record=_mk_rec("b1", 8.0), exit_code=0),
-        SimpleNamespace(record=_mk_rec("b2", 999.0, ValidityStatus.INVALID), exit_code=0),
+        SimpleNamespace(record=_mk_rec("b2", 8.0), exit_code=0),
         SimpleNamespace(record=_mk_rec("a2", 10.0), exit_code=0),
+        SimpleNamespace(record=_mk_rec("a3", 100.0), exit_code=0),
+        SimpleNamespace(record=_mk_rec("b3", 98.0), exit_code=0),
+        SimpleNamespace(record=_mk_rec("b4", 999.0, ValidityStatus.INVALID), exit_code=0),
+        SimpleNamespace(record=_mk_rec("a4", 100.0), exit_code=0),
     ])
 
     class FakeRunnerInv:
@@ -1294,40 +1303,103 @@ def test_cli_compare_rejects_failed_workloads_and_excludes_invalid(monkeypatch, 
             return next(seq_inv)
 
     monkeypatch.setattr(cli_mod, "ImpactRunner", FakeRunnerInv)
-    rc2 = cli_mod.main(["compare", "--cmd-a", "true", "--cmd-b", "true", "--no-model", "--format", "json"])
+    rc2 = cli_mod.main(
+        ["compare", "--repeats", "2", "--cmd-a", "true", "--cmd-b", "true", "--no-model", "--format", "json"]
+    )
     out2 = json.loads(capsys.readouterr().out)
     assert rc2 == 0
     assert out2["comparison_valid"] is True
     assert "invalid_measurements_excluded" in out2["comparison_reasons"]
+    assert "incomplete_abba_blocks_excluded" in out2["comparison_reasons"]
+    assert out2["summary"]["a"]["impact_j"] == 10.0
     assert out2["summary"]["b"]["impact_j"] == 8.0
-    assert out2["delta"]["total_pairs"] == 1
-    assert out2["delta"]["b_lower_pairs"] == 1
+    assert out2["delta"]["impact_j"] == -2.0
+    assert out2["delta"]["total_pairs"] == 2
+    assert out2["delta"]["b_lower_pairs"] == 2
 
-    # Case 3: All runs exit 0, but opposing INVALID runs leave 0 usable pairs -> delta suppressed
-    seq_nopairs = iter([
+    # Case 3: Single ABBA block with one INVALID run under strong drift (A=[10,100], B=[8,INVALID])
+    # leaves 0 complete balanced blocks -> comparison_valid=False, delta suppressed, rc=2.
+    seq_unbal = iter([
         SimpleNamespace(record=_mk_rec("a1", 10.0, ValidityStatus.VALID), exit_code=0),
-        SimpleNamespace(record=_mk_rec("b1", 8.0, ValidityStatus.INVALID), exit_code=0),
-        SimpleNamespace(record=_mk_rec("b2", 8.0, ValidityStatus.VALID), exit_code=0),
-        SimpleNamespace(record=_mk_rec("a2", 10.0, ValidityStatus.INVALID), exit_code=0),
+        SimpleNamespace(record=_mk_rec("b1", 8.0, ValidityStatus.VALID), exit_code=0),
+        SimpleNamespace(record=_mk_rec("b2", 999.0, ValidityStatus.INVALID), exit_code=0),
+        SimpleNamespace(record=_mk_rec("a2", 100.0, ValidityStatus.VALID), exit_code=0),
     ])
 
-    class FakeRunnerNoPairs:
+    class FakeRunnerUnbal:
         def __init__(self, **_kw):
             pass
 
         def run_command(self, *_a, **_kw):
-            return next(seq_nopairs)
+            return next(seq_unbal)
 
-    monkeypatch.setattr(cli_mod, "ImpactRunner", FakeRunnerNoPairs)
+    monkeypatch.setattr(cli_mod, "ImpactRunner", FakeRunnerUnbal)
     rc3 = cli_mod.main(["compare", "--cmd-a", "true", "--cmd-b", "true", "--no-model", "--format", "json"])
     out3 = json.loads(capsys.readouterr().out)
     assert rc3 == 2
     assert out3["comparison_valid"] is False
-    assert "insufficient_usable_pairs" in out3["comparison_reasons"]
+    assert "invalid_measurements_excluded" in out3["comparison_reasons"]
+    assert "insufficient_balanced_blocks" in out3["comparison_reasons"]
     assert out3["delta"]["total_pairs"] == 0
     assert out3["delta"]["impact_j"] is None
     assert out3["delta"]["impact_w"] is None
     assert out3["delta"]["pct_change_j"] is None
+
+
+def test_runner_rejects_unenterable_explicit_cgroup(tmp_path, monkeypatch):
+    import os
+    import sys
+    from pywattch.impact import runner as runner_mod
+    from pywattch._messages import SourceDescriptor
+
+    ro_cg = tmp_path / "ro-leaf"
+    ro_cg.mkdir()
+    procs = ro_cg / "cgroup.procs"
+    procs.write_text("", encoding="utf-8")
+    procs.chmod(0o444)
+    procs_resolved = str(procs.resolve())
+    monkeypatch.setattr(os, "access", lambda p, mode: False if str(p) == procs_resolved else True)
+
+    class FakeClient:
+        def __init__(self, *_a, **_kw):
+            self.sources = [
+                SourceDescriptor(
+                    local_source_id=1,
+                    source_uid="f://pkg",
+                    node_id="n",
+                    backend="linux-rapl",
+                    kind="CPU_PACKAGE_ENERGY",
+                    unit="MICROJOULE",
+                    temporality="CUMULATIVE",
+                    evidence_class="DIRECT_MEASUREMENT",
+                    source_path="cpu/package/0/energy",
+                    clock_domain="monotonic",
+                    sampling_mode="POLLING",
+                )
+            ]
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return None
+
+        def start_capture(self, *_a, **_kw):
+            raise AssertionError("start_capture must not be called for an unenterable explicit cgroup")
+
+    monkeypatch.setattr(runner_mod, "WattchClient", FakeClient)
+    runner = runner_mod.ImpactRunner(socket_path="/tmp/fake.sock", estimator=ImpactEstimator())
+    try:
+        with pytest.raises(PermissionError, match="cannot be entered"):
+            runner.run_command(
+                [sys.executable, "-c", "pass"],
+                pre_s=0.0,
+                post_s=0.0,
+                cgroup_path=str(ro_cg),
+                guard_check_s=None,
+            )
+    finally:
+        procs.chmod(0o644)
 
 
 def test_cli_run_budget_rejects_failed_workload(monkeypatch, capsys):

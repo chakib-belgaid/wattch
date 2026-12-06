@@ -754,6 +754,7 @@ class ImpactRunner:
             batch_order.append(batch.batch_sequence_no)
 
         waiter_backend: str | None = None
+        target_entered_cgroup = False
         try:
             with WattchClient(self.socket_path, client_name="wattch-impact") as client:
                 static_smap = SourceMap.from_sources(
@@ -761,6 +762,7 @@ class ImpactRunner:
                 )
                 if static_smap.is_interval_power:
                     waiter_backend = "blocking"
+                    target_entered_cgroup = True
                     cg_wire_path = None
                     resolved_cg = None
                     period_ns = static_smap.pkg_energy.nominal_period_ns or 500_000_000
@@ -844,6 +846,17 @@ class ImpactRunner:
                         else None
                     )
                 else:
+                    if resolved_cg is not None:
+                        procs_file_check = resolved_cg / "cgroup.procs"
+                        if not (procs_file_check.is_file() and os.access(procs_file_check, os.W_OK)):
+                            if cgroup_path is not None:
+                                raise PermissionError(
+                                    f"cgroup {resolved_cg} cannot be entered by target "
+                                    f"(missing or unwritable {procs_file_check})"
+                                )
+                            cg_wire_path = None
+                            resolved_cg = None
+
                     req_source_ids = static_smap.required_static_source_ids()
                     try:
                         ack = client.start_capture(
@@ -948,6 +961,7 @@ class ImpactRunner:
                         stderr=stderr,
                         preexec_fn=preexec,
                     )
+                    target_entered_cgroup = preexec is not None
 
                     mid_batches: list[RawSampleBatch] = []
                     if guard_check_s is not None and guard_check_s > 0.0 and cg_wire_path is not None:
@@ -1093,7 +1107,7 @@ class ImpactRunner:
                 wrap_discontinuous=wrap_disc,
                 high_switch_rate=high_sw,
                 observer_cost_w=self.observer_cost_w,
-                target_isolated=during_metrics.target_subtracted,
+                target_isolated=(target_entered_cgroup and during_metrics.target_subtracted),
             )
             record = self.estimator.estimate(obs)
             return ImpactRunResult(

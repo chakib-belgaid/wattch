@@ -535,13 +535,26 @@ def _cmd_run(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
     return rc
 
 
-def _summarize_arm(runs: list[tuple[ImpactRecord, int]]) -> dict[str, Any]:
+def _is_usable_compare_run(rec: ImpactRecord, exit_code: int) -> bool:
+    return (
+        exit_code == 0
+        and rec.validity != ValidityStatus.INVALID
+        and rec.drift_adjusted.impact_j is not None
+    )
+
+
+def _summarize_arm(
+    runs: list[tuple[ImpactRecord, int]],
+    *,
+    balanced_runs: list[tuple[ImpactRecord, int]] | None = None,
+) -> dict[str, Any]:
     def _med(xs: list[float]) -> float | None:
         return statistics.median(xs) if xs else None
 
+    cohort = runs if balanced_runs is None else balanced_runs
     usable = [
         r
-        for r, ec in runs
+        for r, ec in cohort
         if r.validity != ValidityStatus.INVALID and ec == 0
     ]
     imp_j = [r.drift_adjusted.impact_j for r in usable if r.drift_adjusted.impact_j is not None]
@@ -607,32 +620,40 @@ def _cmd_compare(args: argparse.Namespace) -> int:
             }
         )
 
-    sum_a = _summarize_arm(recs_a)
-    sum_b = _summarize_arm(recs_b)
-    failed_any = (sum_a["failed_exit_count"] > 0) or (sum_b["failed_exit_count"] > 0)
+    failed_any = any(ec != 0 for _r, ec in (*recs_a, *recs_b))
+    invalid_any = any(r.validity == ValidityStatus.INVALID for r, _ec in (*recs_a, *recs_b))
     comparison_reasons: list[str] = []
     if failed_any:
         comparison_reasons.append("workload_failed_exit")
-    if (sum_a["invalid_count"] > 0) or (sum_b["invalid_count"] > 0):
+    if invalid_any:
         comparison_reasons.append("invalid_measurements_excluded")
 
+    # Preserve ABBA temporal-drift balance: only complete 4-run [A, B, B, A] blocks
+    # contribute to the balanced comparison cohort and delta statistics.
+    balanced_a: list[tuple[ImpactRecord, int]] = []
+    balanced_b: list[tuple[ImpactRecord, int]] = []
+    usable_blocks = 0
     usable_pairs = 0
     b_lower = 0
     if not failed_any:
-        for (ra, eca), (rb, ecb) in zip(recs_a, recs_b):
-            if (
-                eca == 0
-                and ecb == 0
-                and ra.validity != ValidityStatus.INVALID
-                and rb.validity != ValidityStatus.INVALID
-                and ra.drift_adjusted.impact_j is not None
-                and rb.drift_adjusted.impact_j is not None
-            ):
-                usable_pairs += 1
-                if rb.drift_adjusted.impact_j < ra.drift_adjusted.impact_j:
-                    b_lower += 1
+        for blk in range(args.repeats):
+            a1, a2 = recs_a[2 * blk], recs_a[2 * blk + 1]
+            b1, b2 = recs_b[2 * blk], recs_b[2 * blk + 1]
+            if all(_is_usable_compare_run(r, ec) for r, ec in (a1, b1, b2, a2)):
+                usable_blocks += 1
+                balanced_a.extend((a1, a2))
+                balanced_b.extend((b1, b2))
+                for (ra, _eca), (rb, _ecb) in ((a1, b1), (a2, b2)):
+                    usable_pairs += 1
+                    if rb.drift_adjusted.impact_j < ra.drift_adjusted.impact_j:  # type: ignore[operator]
+                        b_lower += 1
+        if 0 < usable_blocks < args.repeats:
+            comparison_reasons.append("incomplete_abba_blocks_excluded")
 
-    if failed_any or usable_pairs == 0:
+    sum_a = _summarize_arm(recs_a, balanced_runs=balanced_a)
+    sum_b = _summarize_arm(recs_b, balanced_runs=balanced_b)
+
+    if failed_any or usable_blocks == 0:
         d_j = None
         d_w = None
         pct_j = None
@@ -653,10 +674,10 @@ def _cmd_compare(args: argparse.Namespace) -> int:
             else None
         )
 
-    if usable_pairs == 0 or d_j is None:
-        comparison_reasons.append("insufficient_usable_pairs")
+    if usable_blocks == 0 or d_j is None:
+        comparison_reasons.append("insufficient_balanced_blocks")
 
-    comparison_valid = (not failed_any) and (usable_pairs >= 1) and (d_j is not None)
+    comparison_valid = (not failed_any) and (usable_blocks >= 1) and (d_j is not None)
 
     report: dict[str, Any] = {
         "schema_version": CLI_SCHEMA_VERSION,
