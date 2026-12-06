@@ -274,7 +274,7 @@ def test_impact_runner_and_cli_end_to_end(tmp_path, capsys):
 
     # Constant 10 W background + 4 W target during window (monotonically integrated over real time).
     t0 = time.monotonic()
-    state = {"e_uj": 0.0, "last_t": t0, "phase": 0}
+    state = {"e_uj": 0.0, "bg_ns": 0, "cg_ns": 0, "last_t": t0}
 
     def value_fn(tick: int):
         now = time.monotonic()
@@ -282,15 +282,16 @@ def test_impact_runner_and_cli_end_to_end(tmp_path, capsys):
         # tick 0=start, 1=PRE_WINDOW_START, 2=TARGET_SPAWN, 3=TARGET_EXIT, 4=RECOVERY_END
         power_w = 14.0 if tick == 3 else 10.0
         state["e_uj"] += power_w * dt * 1e6
+        state["bg_ns"] += int(0.2 * dt * 1e9)
+        if tick == 3:
+            state["cg_ns"] += int(0.5 * dt * 1e9)
         state["last_t"] = now
-        elapsed_ns = int((now - t0) * 1e9)
-        cg_ns = int(0.5 * elapsed_ns) if tick >= 3 else 0
         cg_sw = 500 if tick >= 3 else 0
         sys_sw = int(100 * (now - t0)) + cg_sw
         return [
             (1, {"type": "f64", "value": state["e_uj"]}),
-            (2, {"type": "i64", "value": int(0.2 * elapsed_ns) + cg_ns}),
-            (10, {"type": "i64", "value": cg_ns}),
+            (2, {"type": "i64", "value": state["bg_ns"] + state["cg_ns"]}),
+            (10, {"type": "i64", "value": state["cg_ns"]}),
             (11, {"type": "i64", "value": cg_sw}),
             (12, {"type": "i64", "value": sys_sw}),
             (13, {"type": "i64", "value": 0}),
@@ -442,3 +443,958 @@ def test_interval_average_overlap_integration():
     )
     assert abs(sl.pkg_w - 8.0) < 1e-6
     assert sl.gpu_w is not None and abs(sl.gpu_w - 1.0) < 1e-6
+
+
+def test_cli_status_budget_and_abba_compare(tmp_path, capsys):
+    import json
+    import sys
+    import time
+
+    from conftest import FakeDaemon
+    from pywattch.impact import cli as impact_cli
+
+    descriptors = [
+        {
+            "local_source_id": 1,
+            "source_uid": "fake://n/cpu/package/0/energy",
+            "node_id": "fake-node",
+            "backend": "fake",
+            "kind": "CPU_PACKAGE_ENERGY",
+            "unit": "MICROJOULE",
+            "temporality": "CUMULATIVE",
+            "evidence_class": "RAW_HARDWARE_COUNTER",
+            "source_path": "cpu/package/0/energy",
+            "clock_domain": "monotonic",
+            "sampling_mode": "POLLING",
+            "max_value": 1e12,
+            "labels": {},
+        },
+    ]
+    t0 = time.monotonic()
+    state = {"e_uj": 0.0, "last_t": t0}
+
+    def value_fn(tick: int):
+        now = time.monotonic()
+        dt = max(0.0, now - state["last_t"])
+        # During window (every 4th tick in each capture), add +5 W over 10 W baseline
+        phase = tick % 5
+        power_w = 15.0 if phase == 3 else 10.0
+        state["e_uj"] += power_w * dt * 1e6
+        state["last_t"] = now
+        return [(1, {"type": "f64", "value": state["e_uj"]})]
+
+    model_path = tmp_path / "host_model.json"
+    LocalKnnBackgroundModel(k=5).fit(_calibration_bank()).save(model_path)
+
+    daemon = FakeDaemon(descriptors=descriptors, value_fn=value_fn)
+    try:
+        # 1. status subcommand (JSON)
+        rc = impact_cli.main(["--socket", daemon.socket_path, "status", "--model", str(model_path)])
+        assert rc == 0
+        st = json.loads(capsys.readouterr().out)
+        assert st["schema_version"] == 1
+        assert st["daemon"]["connected"] is True
+        assert st["model"]["exists"] is True
+
+        # 2. run with --budget-j (exceeded -> exit 1) & --format text
+        rc_over = impact_cli.main(
+            [
+                "--socket",
+                daemon.socket_path,
+                "run",
+                "--no-model",
+                "--pre-s",
+                "0.05",
+                "--post-s",
+                "0.05",
+                "--guard-check-s",
+                "0",
+                "--budget-j",
+                "0.01",
+                "--format",
+                "text",
+                "--",
+                sys.executable,
+                "-c",
+                "import time; time.sleep(0.08)",
+            ]
+        )
+        assert rc_over == 1
+        txt = capsys.readouterr().out
+        assert "OVER BUDGET" in txt
+        assert "level (A):" in txt
+
+        # 3. compare ABBA subcommand (4 runs: a, b, b, a)
+        rc_cmp = impact_cli.main(
+            [
+                "--socket",
+                daemon.socket_path,
+                "compare",
+                "--no-model",
+                "--repeats",
+                "1",
+                "--pre-s",
+                "0.04",
+                "--post-s",
+                "0.04",
+                "--cmd-a",
+                f"{sys.executable} -c 'import time; time.sleep(0.05)'",
+                "--cmd-b",
+                f"{sys.executable} -c 'import time; time.sleep(0.05)'",
+            ]
+        )
+        assert rc_cmp == 0
+        cmp_out = json.loads(capsys.readouterr().out)
+        assert cmp_out["schema_version"] == 1
+        assert cmp_out["design"] == "ABBA"
+        assert [r["arm"] for r in cmp_out["runs"]] == ["a", "b", "b", "a"]
+        assert cmp_out["summary"]["a"]["count"] == 2
+        assert cmp_out["summary"]["b"]["count"] == 2
+    finally:
+        daemon.close()
+
+
+def _noisy_calibration_bank(noise_w: float = 1.5) -> list[CalibrationPoint]:
+    """Calibration bank whose points alternate +/- `noise_w` around the host curve."""
+    return [
+        CalibrationPoint(
+            wake_s=p.wake_s,
+            cpu_frac=p.cpu_frac,
+            pkg_w=p.pkg_w + (noise_w if i % 2 == 0 else -noise_w),
+            label=p.label,
+        )
+        for i, p in enumerate(_calibration_bank())
+    ]
+
+
+def test_divergence_within_model_uncertainty_is_degraded():
+    # A model-driven correction that is not clearly larger than the model's own local
+    # uncertainty must not pass as VALID just because the model produced it.
+    model = LocalKnnBackgroundModel(k=6).fit(_noisy_calibration_bank())
+    est = ImpactEstimator(model=model, anchor_gap_tol_w=0.8, divergence_tol_w=0.75)
+    bg_pre = RestFeatures(wake_s=50.0, cpu_frac=0.05)
+    obs = RunObservation(
+        run_id="weakly-explained-drift",
+        target_duration_s=5.0,
+        target_pkg_w=_synthetic_host_curve(100.0, 0.15) + 2.0,
+        during_rest=RestFeatures(wake_s=100.0, cpu_frac=0.15),
+        pre=BackgroundSlice(pkg_w=_synthetic_host_curve(50.0, 0.05), duration_s=3.0, rest=bg_pre),
+        post=BackgroundSlice(pkg_w=_synthetic_host_curve(50.0, 0.05), duration_s=3.0, rest=bg_pre),
+    )
+    rec = est.estimate(obs)
+    div_w = abs(rec.drift_adjusted.impact_w - rec.level.impact_w)
+    local_std_w = model.predict(obs.during_rest).local_std_w
+    assert rec.in_calibrated_range
+    assert div_w > 0.75  # the two estimates disagree by more than the tolerance
+    assert div_w < 2.0 * local_std_w  # ... by less than twice the model's local uncertainty
+    assert "level_drift_divergence" in rec.reasons
+    assert rec.validity == ValidityStatus.DEGRADED
+
+
+def test_anchor_outside_calibrated_range_falls_back_to_level():
+    model = LocalKnnBackgroundModel(k=5).fit(_calibration_bank())
+    est = ImpactEstimator(model=model)
+    obs = RunObservation(
+        run_id="ood-anchor",
+        target_duration_s=10.0,
+        target_pkg_w=12.0,
+        during_rest=RestFeatures(wake_s=100.0, cpu_frac=0.10),
+        pre=BackgroundSlice(pkg_w=40.0, duration_s=5.0, rest=RestFeatures(wake_s=100.0, cpu_frac=9.0)),
+    )
+    rec = est.estimate(obs)
+    assert rec.in_calibrated_range  # the during-window state itself is calibrated
+    assert "anchor_out_of_calibrated_range" in rec.reasons
+    assert rec.validity == ValidityStatus.DEGRADED
+    assert rec.drift_adjusted.baseline_w == rec.level.baseline_w
+
+
+def test_target_not_isolated_falls_back_to_level():
+    # Without per-target counters the "rest" features still contain the target itself, so the
+    # model would explain the target's own power away as background.
+    model = LocalKnnBackgroundModel(k=5).fit(_calibration_bank())
+    est = ImpactEstimator(model=model)
+    bg = RestFeatures(wake_s=100.0, cpu_frac=0.10)
+    bg_w = _synthetic_host_curve(100.0, 0.10)
+    obs = RunObservation(
+        run_id="no-cgroup",
+        target_duration_s=10.0,
+        target_pkg_w=_synthetic_host_curve(300.0, 0.35),
+        during_rest=RestFeatures(wake_s=300.0, cpu_frac=0.35),  # system-wide, target included
+        pre=BackgroundSlice(pkg_w=bg_w, duration_s=5.0, rest=bg),
+        post=BackgroundSlice(pkg_w=bg_w, duration_s=5.0, rest=bg),
+        target_isolated=False,
+    )
+    rec = est.estimate(obs)
+    assert "target_not_isolated" in rec.reasons
+    assert rec.validity == ValidityStatus.DEGRADED
+    assert rec.drift_adjusted.baseline_w == rec.level.baseline_w
+    assert abs(rec.drift_adjusted.impact_w - rec.level.impact_w) < 1e-9
+
+
+def _cumulative_desc(sid: int, path: str, unit: str = "COUNTER", kind: str = "OTHER"):
+    from pywattch._messages import SourceDescriptor
+
+    return SourceDescriptor(
+        local_source_id=sid,
+        source_uid=f"fake://n/{path}",
+        node_id="n",
+        backend="fake",
+        kind=kind,
+        unit=unit,
+        temporality="CUMULATIVE",
+        evidence_class="OS_TELEMETRY",
+        source_path=path,
+        clock_domain="monotonic",
+        sampling_mode="POLLING",
+    )
+
+
+def test_slice_metrics_report_whether_target_was_subtracted():
+    from pywattch._messages import RawSample, RawSampleBatch
+    from pywattch.impact.runner import SourceMap, extract_slice_metrics
+
+    pkg = _cumulative_desc(1, "cpu/package/0/energy", "MICROJOULE", "CPU_PACKAGE_ENERGY")
+    sched = _cumulative_desc(2, "scheduler/schedstat/cpu_time_ns", "NANOSECOND")
+    sys_sw = _cumulative_desc(3, "system/scheduler/voluntary_switches")
+    cg_cpu = _cumulative_desc(10, "cgroup/cpu/usage_ns", "NANOSECOND")
+    cg_sw = _cumulative_desc(11, "cgroup/scheduler/voluntary_switches")
+
+    def batch(seq: int, t_ns: int, e_uj: float, cpu_ns: int, sw: int, with_cgroup: bool):
+        samples = [
+            RawSample(1, seq, t_ns, e_uj),
+            RawSample(2, seq, t_ns, cpu_ns),
+            RawSample(3, seq, t_ns, sw),
+        ]
+        if with_cgroup:
+            samples += [RawSample(10, seq, t_ns, cpu_ns // 2), RawSample(11, seq, t_ns, sw // 2)]
+        return RawSampleBatch("r", "n", seq, tuple(samples))
+
+    # No per-target counters (no cgroup): "rest" is the whole system, target included.
+    smap = SourceMap.from_sources([pkg, sched, sys_sw], n_cpus=4)
+    sl = extract_slice_metrics(
+        batch(0, 0, 0.0, 0, 0, False),
+        batch(1, 1_000_000_000, 10e6, 400_000_000, 1000, False),
+        smap,
+        subtract_target=True,
+    )
+    assert sl.target_subtracted is False
+    assert sl.rest_wake_s == sl.sys_wake_s
+
+    # Per-target counters present: target removed from the rest features.
+    smap_cg = SourceMap.from_sources([pkg, sched, sys_sw, cg_cpu, cg_sw], n_cpus=4)
+    sl_cg = extract_slice_metrics(
+        batch(0, 0, 0.0, 0, 0, True),
+        batch(1, 1_000_000_000, 10e6, 400_000_000, 1000, True),
+        smap_cg,
+        subtract_target=True,
+    )
+    assert sl_cg.target_subtracted is True
+    assert abs(sl_cg.rest_wake_s - 500.0) < 1e-6
+
+    # Background-only slices have nothing to subtract.
+    sl_bg = extract_slice_metrics(
+        batch(0, 0, 0.0, 0, 0, False),
+        batch(1, 1_000_000_000, 10e6, 400_000_000, 1000, False),
+        smap,
+        subtract_target=False,
+    )
+    assert sl_bg.target_subtracted is True
+
+
+def test_model_fit_is_idempotent_on_noisy_calibration():
+    pts = _noisy_calibration_bank()
+    model = LocalKnnBackgroundModel(k=6).fit(pts)
+    first = (model.loo_mae_w, model.loo_med_ae_w, model.loo_rmse_w)
+    assert model.loo_med_ae_w > 0.5  # regime where the Huber threshold depends on the LOO error
+    model.fit(pts)
+    assert (model.loo_mae_w, model.loo_med_ae_w, model.loo_rmse_w) == first
+
+
+def test_model_digest_covers_ood_parameters_and_algorithm(monkeypatch):
+    from pywattch.impact import model as model_mod
+
+    pts = _calibration_bank()
+    base = LocalKnnBackgroundModel(k=5).fit(pts)
+    for kwargs in (
+        {"k": 7},
+        {"cpu_weight": 3.0},
+        {"bandwidth": 0.75},
+        {"local_ridge": 0.30},
+        {"cpu_log_scale": 0.02},
+        {"ood_quantile": 0.95},
+        {"ood_quantile_mult": 3.0},
+        {"min_ood_threshold": 3.0},
+    ):
+        alt = LocalKnnBackgroundModel(**({"k": 5} | kwargs)).fit(pts)
+        assert alt.model_digest != base.model_digest, f"digest unchanged for {kwargs}"
+
+    assert base.to_dict()["algorithm"] == model_mod.MODEL_ALGORITHM
+    monkeypatch.setattr(model_mod, "MODEL_ALGORITHM", "some-other-predictor")
+    assert LocalKnnBackgroundModel(k=5).fit(pts).model_digest != base.model_digest
+
+
+def test_calibration_workers_release_inherited_cpu_pinning(monkeypatch, tmp_path):
+    # A caller pinned to one CPU (as wattch-lab experiments are) must not stack every
+    # calibration worker on that CPU.
+    import os
+
+    from pywattch.impact import runner as runner_mod
+
+    calls: list[tuple[int, set[int]]] = []
+    monkeypatch.setattr(runner_mod, "_ONLINE_CPUS_PATH", tmp_path / "missing-online")
+    monkeypatch.setattr(os, "cpu_count", lambda: 4)
+    monkeypatch.setattr(
+        os, "sched_setaffinity", lambda pid, cpus: calls.append((pid, set(cpus))), raising=False
+    )
+    runner_mod._release_cpu_pinning()
+    assert calls == [(0, {0, 1, 2, 3})]
+
+    # Non-contiguous online CPU sets (e.g. SMT disabled or cpuset) must be parsed accurately.
+    online_file = tmp_path / "online"
+    online_file.write_text("0-1,4,6-7\n", encoding="utf-8")
+    monkeypatch.setattr(runner_mod, "_ONLINE_CPUS_PATH", online_file)
+    runner_mod._release_cpu_pinning()
+    assert calls[-1] == (0, {0, 1, 4, 6, 7})
+
+
+def test_predict_rejects_missing_required_feature_and_estimator_degrades():
+    model = LocalKnnBackgroundModel(k=5).fit(_calibration_bank())
+    assert model.use_cpu_frac is True
+    with pytest.raises(ValueError, match="cpu_frac"):
+        model.predict(RestFeatures(wake_s=100.0, cpu_frac=None))
+
+    est = ImpactEstimator(model=model)
+    bg_w = _synthetic_host_curve(100.0, 0.10)
+    obs = RunObservation(
+        run_id="missing-cpu-frac",
+        target_duration_s=5.0,
+        target_pkg_w=bg_w + 3.0,
+        during_rest=RestFeatures(wake_s=100.0, cpu_frac=None),
+        pre=BackgroundSlice(pkg_w=bg_w, duration_s=3.0, rest=RestFeatures(wake_s=100.0, cpu_frac=0.10)),
+        post=BackgroundSlice(pkg_w=bg_w, duration_s=3.0, rest=RestFeatures(wake_s=100.0, cpu_frac=0.10)),
+    )
+    rec = est.estimate(obs)
+    assert rec.validity == ValidityStatus.DEGRADED
+    assert "missing_model_features" in rec.reasons
+    assert rec.drift_adjusted.baseline_w == rec.level.baseline_w
+
+
+def test_unisolated_without_anchor_is_invalid():
+    model = LocalKnnBackgroundModel(k=5).fit(_calibration_bank())
+    est = ImpactEstimator(model=model)
+    obs = RunObservation(
+        run_id="unisolated-unanchored",
+        target_duration_s=5.0,
+        target_pkg_w=_synthetic_host_curve(300.0, 0.35),
+        during_rest=RestFeatures(wake_s=300.0, cpu_frac=0.35),
+        pre=None,
+        post=None,
+        target_isolated=False,
+    )
+    rec = est.estimate(obs)
+    assert rec.validity == ValidityStatus.INVALID
+    assert "target_not_isolated" in rec.reasons
+    assert "no_baseline_available" in rec.reasons
+    assert rec.drift_adjusted.impact_w is None
+
+
+def test_single_sided_anchor_divergence_is_degraded():
+    model = LocalKnnBackgroundModel(k=5).fit(_calibration_bank())
+    est = ImpactEstimator(model=model, anchor_gap_tol_w=0.8, divergence_tol_w=0.75)
+    bg_pre = RestFeatures(wake_s=50.0, cpu_frac=0.05)
+    bg_during = RestFeatures(wake_s=1000.0, cpu_frac=0.35)
+    obs = RunObservation(
+        run_id="single-sided-drift",
+        target_duration_s=5.0,
+        target_pkg_w=_synthetic_host_curve(1000.0, 0.35) + 2.0,
+        during_rest=bg_during,
+        pre=BackgroundSlice(pkg_w=_synthetic_host_curve(50.0, 0.05), duration_s=3.0, rest=bg_pre),
+        post=None,
+    )
+    rec = est.estimate(obs)
+    assert "level_drift_divergence" in rec.reasons
+    assert rec.validity == ValidityStatus.DEGRADED
+
+
+def test_proc_mode_switch_counters_mark_target_not_isolated():
+    from pywattch._messages import RawSample, RawSampleBatch, SourceDescriptor
+    from pywattch.impact.runner import SourceMap, extract_slice_metrics
+
+    pkg = _cumulative_desc(1, "cpu/package/0/energy", "MICROJOULE", "CPU_PACKAGE_ENERGY")
+    sched = _cumulative_desc(2, "scheduler/schedstat/cpu_time_ns", "NANOSECOND")
+    sys_sw = SourceDescriptor(
+        local_source_id=3,
+        source_uid="linux-cgroup://n/system/scheduler/voluntary_switches",
+        node_id="n",
+        backend="linux-cgroup",
+        kind="CONTEXT_SWITCH_COUNTER",
+        unit="COUNTER",
+        temporality="CUMULATIVE",
+        evidence_class="OS_TELEMETRY",
+        source_path="system/scheduler/voluntary_switches",
+        clock_domain="monotonic",
+        sampling_mode="POLLING",
+        labels={"scope": "system", "switch_mode": "proc"},
+    )
+    cg_cpu = _cumulative_desc(10, "cgroup/cpu/usage_ns", "NANOSECOND")
+    cg_sw = _cumulative_desc(11, "cgroup/scheduler/voluntary_switches")
+    smap = SourceMap.from_sources([pkg, sched, sys_sw, cg_cpu, cg_sw], n_cpus=4)
+
+    b0 = RawSampleBatch(
+        "r",
+        "n",
+        0,
+        (
+            RawSample(1, 0, 0, 0.0),
+            RawSample(2, 0, 0, 0),
+            RawSample(3, 0, 0, 0),
+            RawSample(10, 0, 0, 0),
+            RawSample(11, 0, 0, 0),
+        ),
+    )
+    b1 = RawSampleBatch(
+        "r",
+        "n",
+        1,
+        (
+            RawSample(1, 1, 1_000_000_000, 10e6),
+            RawSample(2, 1, 1_000_000_000, 400_000_000),
+            RawSample(3, 1, 1_000_000_000, 1000),
+            RawSample(10, 1, 1_000_000_000, 200_000_000),
+            RawSample(11, 1, 1_000_000_000, 400),
+        ),
+    )
+    sl = extract_slice_metrics(b0, b1, smap, subtract_target=True)
+    assert sl.target_subtracted is False
+
+
+def test_cli_summarize_arm_excludes_invalid_and_failed_exits():
+    from pywattch.impact import cli as impact_cli
+
+    model = LocalKnnBackgroundModel(k=5).fit(_calibration_bank())
+    est = ImpactEstimator(model=model)
+    bg = RestFeatures(wake_s=100.0, cpu_frac=0.10)
+    bg_w = _synthetic_host_curve(100.0, 0.10)
+    good = est.estimate(
+        RunObservation(
+            run_id="good",
+            target_duration_s=5.0,
+            target_pkg_w=bg_w + 4.0,
+            during_rest=bg,
+            pre=BackgroundSlice(pkg_w=bg_w, duration_s=3.0, rest=bg),
+            post=BackgroundSlice(pkg_w=bg_w, duration_s=3.0, rest=bg),
+        )
+    )
+    invalid = est.estimate(
+        RunObservation(
+            run_id="bad-wrap",
+            target_duration_s=5.0,
+            target_pkg_w=bg_w + 50.0,
+            during_rest=bg,
+            pre=BackgroundSlice(pkg_w=bg_w, duration_s=3.0, rest=bg),
+            post=BackgroundSlice(pkg_w=bg_w, duration_s=3.0, rest=bg),
+            wrap_discontinuous=True,
+        )
+    )
+    crashed = est.estimate(
+        RunObservation(
+            run_id="crashed",
+            target_duration_s=5.0,
+            target_pkg_w=bg_w + 99.0,
+            during_rest=bg,
+            pre=BackgroundSlice(pkg_w=bg_w, duration_s=3.0, rest=bg),
+            post=BackgroundSlice(pkg_w=bg_w, duration_s=3.0, rest=bg),
+        )
+    )
+    summary = impact_cli._summarize_arm([(good, 0), (invalid, 0), (crashed, 1)])
+    assert summary["count"] == 3
+    assert summary["usable_count"] == 1
+    assert summary["invalid_count"] == 1
+    assert summary["failed_exit_count"] == 1
+    assert abs(summary["impact_w"] - 4.0) < 1e-3
+
+
+def test_light_regime_isolated_from_multicore_turbo_cliff():
+    # Mirrors real unpinned Rocket Lake calibration where multi-core 100%-duty Turbo
+    # points (cpu4-d100 = 97.5 W) and low-duty multi-core points (cpu8-d50 = 25.7 W)
+    # coexist at high cpu_frac alongside quiet 3.4 W idle and 9.8 W wake-up regimes.
+    pts = [
+        CalibrationPoint(59.2, 3.46, 0.0006, label="idle-1"),
+        CalibrationPoint(61.2, 3.42, 0.0006, label="idle-2"),
+        CalibrationPoint(69.1, 3.44, 0.0007, label="wake-10"),
+        CalibrationPoint(109.1, 3.54, 0.0008, label="wake-50"),
+        CalibrationPoint(256.1, 4.18, 0.0019, label="wake-200"),
+        CalibrationPoint(601.6, 9.33, 0.0037, label="wake-600"),
+        CalibrationPoint(1423.0, 9.80, 0.0018, label="wake-1500"),
+        CalibrationPoint(2769.1, 9.78, 0.0038, label="wake-3000"),
+        CalibrationPoint(100.6, 4.00, 0.0040, label="cpu1-d05-w50"),
+        CalibrationPoint(157.2, 4.91, 0.0104, label="cpu1-d15-w100"),
+        CalibrationPoint(157.4, 5.97, 0.0196, label="cpu1-d30-w100"),
+        CalibrationPoint(198.1, 7.32, 0.0318, label="cpu1-d50-w100"),
+        CalibrationPoint(991.2, 12.01, 0.0308, label="cpu1-d50-w1000"),
+        CalibrationPoint(56.4, 42.42, 0.0578, label="cpu1-d100"),
+        CalibrationPoint(431.3, 7.60, 0.0335, label="cpu2-d25-w200"),
+        CalibrationPoint(452.4, 37.29, 0.0624, label="cpu2-d50-w200"),
+        CalibrationPoint(56.9, 66.28, 0.1221, label="cpu2-d100"),
+        CalibrationPoint(823.3, 9.27, 0.0657, label="cpu4-d25-w200"),
+        CalibrationPoint(850.5, 54.31, 0.1246, label="cpu4-d50-w200"),
+        CalibrationPoint(68.4, 97.53, 0.2510, label="cpu4-d100"),
+        CalibrationPoint(876.8, 25.74, 0.2500, label="cpu8-d50-w100"),
+        CalibrationPoint(61.2, 3.42, 0.0006, label="idle-3"),
+    ]
+    model = LocalKnnBackgroundModel().fit(pts)
+
+    # Light idle state must not be biased or uncertainty-inflated by 42-97 W Turbo points.
+    idle_pred = model.predict(RestFeatures(wake_s=60.0, cpu_frac=0.0006))
+    assert abs(idle_pred.predicted_w - 3.44) < 0.25
+    assert idle_pred.local_std_w < 0.50
+
+    # Extreme 1M/s pipe workload must be flagged OOD rather than absorbed by an inflated threshold.
+    pipe_pred = model.predict(RestFeatures(wake_s=1_000_000.0, cpu_frac=0.0002))
+    assert not pipe_pred.in_range
+
+    # Step-up background shift (idle -> sqlite1k -> sqlite1k) must resolve cleanly as VALID.
+    est = ImpactEstimator(model=model)
+    obs = RunObservation(
+        run_id="step-up-stay",
+        target_duration_s=12.0,
+        target_pkg_w=9.52,
+        during_rest=RestFeatures(wake_s=1128.0, cpu_frac=0.0056),
+        pre=BackgroundSlice(pkg_w=3.25, duration_s=4.0, rest=RestFeatures(wake_s=60.0, cpu_frac=0.0006)),
+        post=BackgroundSlice(pkg_w=9.36, duration_s=4.0, rest=RestFeatures(wake_s=1128.0, cpu_frac=0.0056)),
+    )
+    rec = est.estimate(obs)
+    assert rec.validity == ValidityStatus.VALID
+    assert abs(rec.drift_adjusted.impact_w - 0.10) < 0.40
+
+
+def test_extract_slice_metrics_prefers_schedstat_and_falls_back_to_sys_cpu_usage_ns():
+    from pywattch._messages import RawSample, RawSampleBatch
+    from pywattch.impact.runner import SourceMap, extract_slice_metrics
+
+    pkg = _cumulative_desc(1, "cpu/package/0/energy", "MICROJOULE", "CPU_PACKAGE_ENERGY")
+    sched = _cumulative_desc(2, "scheduler/schedstat/cpu_time_ns", "NANOSECOND")
+    sys_cg = _cumulative_desc(3, "system/cpu/usage_ns", "NANOSECOND")
+    tgt_cg = _cumulative_desc(4, "cgroup/cpu/usage_ns", "NANOSECOND")
+    sys_sw = _cumulative_desc(5, "system/scheduler/voluntary_switches")
+
+    # 1. When both `/proc/schedstat` and root `cpu.stat` (`system/cpu/usage_ns`) are present,
+    #    prefer clock-measured `/proc/schedstat` (immune to periodic tick-aliasing in root
+    #    `kcpustat`), falling back to `system/cpu/usage_ns` only when schedstat is unavailable.
+    smap_both = SourceMap.from_sources([pkg, sched, sys_cg, tgt_cg, sys_sw], n_cpus=16)
+    b0 = RawSampleBatch(
+        "r",
+        "n",
+        0,
+        (
+            RawSample(1, 0, 0, 1_000_000),
+            RawSample(2, 0, 0, 10_000_000_000),
+            RawSample(3, 0, 0, 10_000_000_000),
+            RawSample(4, 0, 0, 1_000_000_000),
+            RawSample(5, 0, 0, 100),
+        ),
+    )
+    b1 = RawSampleBatch(
+        "r",
+        "n",
+        1,
+        (
+            RawSample(1, 1, 1_000_000_000, 101_000_000),
+            RawSample(2, 1, 1_000_000_000, 12_500_000_000),  # 2.5 cores via schedstat
+            RawSample(3, 1, 1_000_000_000, 15_000_000_000),  # 5.0 cores via root cpu.stat
+            RawSample(4, 1, 1_000_000_000, 2_000_000_000),   # 1.0 core target
+            RawSample(5, 1, 1_000_000_000, 200),
+        ),
+    )
+    sl_both = extract_slice_metrics(b0, b1, smap_both, subtract_target=True)
+    assert sl_both.sys_cpu_frac is not None and abs(sl_both.sys_cpu_frac - 2.5 / 16.0) < 1e-6
+    assert sl_both.rest_cpu_frac is not None and abs(sl_both.rest_cpu_frac - 1.5 / 16.0) < 1e-6
+
+    # 2. When `/proc/schedstat` is unavailable, fall back cleanly to `system/cpu/usage_ns`.
+    smap_fallback = SourceMap.from_sources([pkg, sys_cg, tgt_cg], n_cpus=16)
+    b0_fb = RawSampleBatch(
+        "r",
+        "n",
+        0,
+        (
+            RawSample(1, 0, 0, 1_000_000),
+            RawSample(3, 0, 0, 10_000_000_000),
+            RawSample(4, 0, 0, 1_000_000_000),
+        ),
+    )
+    b1_fb = RawSampleBatch(
+        "r",
+        "n",
+        1,
+        (
+            RawSample(1, 1, 1_000_000_000, 101_000_000),
+            RawSample(3, 1, 1_000_000_000, 15_000_000_000),
+            RawSample(4, 1, 1_000_000_000, 2_000_000_000),
+        ),
+    )
+    sl_fb = extract_slice_metrics(b0_fb, b1_fb, smap_fallback, subtract_target=True)
+    assert sl_fb.sys_cpu_frac is not None and abs(sl_fb.sys_cpu_frac - 5.0 / 16.0) < 1e-6
+    assert sl_fb.rest_cpu_frac is not None and abs(sl_fb.rest_cpu_frac - 4.0 / 16.0) < 1e-6
+
+
+def test_event_process_waiter_slices_and_reaps_cleanly():
+    import select
+    import subprocess
+    import sys
+    from pywattch.impact.runner import _EventProcessWaiter
+
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(0.18)"])
+    with _EventProcessWaiter(proc) as waiter:
+        assert waiter.wait_slice(0.03) is False
+        assert waiter.wait_exit() == 0
+    assert proc.returncode == 0
+
+    # Verify POLLNVAL / POLLERR on pidfd falls back to thread_event without blocking proc.wait()
+    class _FakePoller:
+        def poll(self, _ms):
+            return [(99, select.POLLNVAL)]
+
+    proc2 = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(0.12)"])
+    try:
+        waiter2 = _EventProcessWaiter(proc2)
+        waiter2._poller = _FakePoller()
+        waiter2._pidfd = None
+        assert waiter2.wait_slice(0.02) is False  # did NOT block until exit
+        assert waiter2.backend == "thread_event"
+        assert waiter2.wait_exit() == 0
+        waiter2.close()
+    finally:
+        if proc2.poll() is None:
+            proc2.kill()
+            proc2.wait()
+
+
+def test_multimodal_duplicate_feature_split_triggers_abstention_and_loo_coverage():
+    import json
+
+    # 3-vs-1 30 W split at identical (wake_s=1000, cpu_frac=0.25): weighted-median MAD alone
+    # stays < 5 W, so local_tail_w must catch the minority mode in both estimator & LOO coverage.
+    pts = [
+        CalibrationPoint(wake_s=60.0, cpu_frac=0.0005, pkg_w=3.4, label="idle-1"),
+        CalibrationPoint(wake_s=65.0, cpu_frac=0.0006, pkg_w=3.45, label="idle-2"),
+        CalibrationPoint(wake_s=100.0, cpu_frac=0.001, pkg_w=3.6, label="wake-50"),
+        CalibrationPoint(wake_s=200.0, cpu_frac=0.010, pkg_w=4.8, label="cpu1-d15"),
+        CalibrationPoint(wake_s=200.0, cpu_frac=0.020, pkg_w=5.8, label="cpu1-d30"),
+        CalibrationPoint(wake_s=1000.0, cpu_frac=0.25, pkg_w=89.0, label="hi-1"),
+        CalibrationPoint(wake_s=1000.0, cpu_frac=0.25, pkg_w=89.1, label="hi-2"),
+        CalibrationPoint(wake_s=1000.0, cpu_frac=0.25, pkg_w=89.2, label="hi-3"),
+        CalibrationPoint(wake_s=1000.0, cpu_frac=0.25, pkg_w=59.0, label="hi-split"),
+    ]
+    model = LocalKnnBackgroundModel(k=6).fit(pts)
+    pr = model.predict(RestFeatures(wake_s=1000.0, cpu_frac=0.25))
+    assert pr.local_tail_w > 20.0
+
+    cov_list = model.band_coverage(max_local_std_w=5.0)
+    # Must serialize as strict RFC 8259 JSON (no Infinity/NaN)
+    json.dumps(cov_list, allow_nan=False)
+    cov = {row["band"]: row for row in cov_list}
+    assert cov["idle_light"]["coverage"] == 1.0
+    assert cov["multi_core"]["coverage"] == 0.0
+
+    est = ImpactEstimator(model=model, max_local_std_w=5.0)
+    obs_unanchored = RunObservation(
+        run_id="split-unanchored",
+        target_duration_s=2.0,
+        target_pkg_w=95.0,
+        during_rest=RestFeatures(wake_s=1000.0, cpu_frac=0.25),
+    )
+    rec_u = est.estimate(obs_unanchored)
+    assert rec_u.validity == ValidityStatus.INVALID
+    assert "calibration_high_variance" in rec_u.reasons
+    assert rec_u.drift_adjusted.impact_w is None
+
+    obs_anchored = RunObservation(
+        run_id="split-anchored",
+        target_duration_s=2.0,
+        target_pkg_w=95.0,
+        during_rest=RestFeatures(wake_s=1000.0, cpu_frac=0.25),
+        pre=BackgroundSlice(pkg_w=89.0, duration_s=2.0, rest=RestFeatures(wake_s=1000.0, cpu_frac=0.25)),
+        post=BackgroundSlice(pkg_w=89.0, duration_s=2.0, rest=RestFeatures(wake_s=1000.0, cpu_frac=0.25)),
+    )
+    rec_a = est.estimate(obs_anchored)
+    assert rec_a.validity == ValidityStatus.DEGRADED
+    assert "calibration_high_variance" in rec_a.reasons
+    assert rec_a.drift_adjusted.baseline_w == rec_a.level.baseline_w
+
+
+def test_required_static_source_ids_excludes_unused_sysfs_sources():
+    from pywattch.impact.runner import SourceMap
+
+    pkg = _cumulative_desc(1, "cpu/package/0/energy", "MICROJOULE", "CPU_PACKAGE_ENERGY")
+    sched = _cumulative_desc(2, "scheduler/schedstat/cpu_time_ns", "NANOSECOND")
+    sys_cpu = _cumulative_desc(3, "system/cpu/usage_ns", "NANOSECOND")
+    ctxt = _cumulative_desc(4, "scheduler/context_switches", "COUNTER")
+    freq = _cumulative_desc(5, "cpu/0/frequency", "HERTZ", "P_STATE_FREQUENCY")
+    cstate = _cumulative_desc(6, "cpu/0/cstate/0/usage", "COUNTER", "WAKEUP_COUNTER")
+    thermal = _cumulative_desc(7, "thermal/thermal_zone0/temperature", "CELSIUS", "OTHER")
+
+    smap = SourceMap.from_sources([pkg, sched, sys_cpu, ctxt, freq, cstate, thermal], n_cpus=4)
+    minimal = smap.required_static_source_ids()
+    assert minimal == [1, 2, 3, 4]
+    assert 5 not in minimal
+    assert 6 not in minimal
+    assert 7 not in minimal
+    assert smap.required_static_source_ids(include_cstate_usage=True) == [1, 2, 3, 4, 6]
+
+
+def test_short_command_retries_throttled_exit_event_read(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    from pywattch._messages import Event, EventRead, RawSample, RawSampleBatch, RecordEventAck
+    from pywattch.impact import runner as runner_mod
+    from pywattch.impact.runner import ImpactRunner
+
+    pkg = _cumulative_desc(1, "cpu/package/0/energy", "MICROJOULE", "CPU_PACKAGE_ENERGY")
+    sched = _cumulative_desc(2, "scheduler/schedstat/cpu_time_ns", "NANOSECOND")
+    ctxt = _cumulative_desc(3, "scheduler/context_switches", "COUNTER")
+
+    events_seen: list[tuple[str, str]] = []
+    source_ids_passed: list[object] = []
+
+    class FakeClient:
+        def __init__(self, *_args, **_kwargs):
+            self.sources = [pkg, sched, ctxt]
+            self._on_raw = None
+            self._seq = 0
+            self._t_ns = 1_000_000_000
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return None
+
+        def start_capture(self, run_id, *, source_ids=None, on_raw_batch=None, **_kwargs):
+            source_ids_passed.append(source_ids)
+            self._on_raw = on_raw_batch
+            self._emit()
+            return SimpleNamespace(event_reads=True, dynamic_sources=())
+
+        def _emit(self):
+            self._seq += 1
+            self._t_ns += 50_000_000
+            b = RawSampleBatch(
+                "r",
+                "n",
+                self._seq,
+                (
+                    RawSample(1, self._seq, self._t_ns, float(self._seq * 1_000_000)),
+                    RawSample(2, self._seq, self._t_ns, self._seq * 1_000_000),
+                    RawSample(3, self._seq, self._t_ns, self._seq * 100),
+                ),
+            )
+            self._on_raw(b)
+            return self._seq
+
+        def record_event(self, run_id, event_id, kind, *_a, **_kw):
+            events_seen.append((event_id, kind))
+            # Throttle the first TARGET_EXIT read (simulating sub-10ms `/bin/true`)
+            if event_id == "target-exit":
+                return RecordEventAck(Event(event_id, run_id, "n", self._t_ns, kind, {}, read=None))
+            seq = self._emit()
+            return RecordEventAck(
+                Event(
+                    event_id,
+                    run_id,
+                    "n",
+                    self._t_ns,
+                    kind,
+                    {},
+                    read=EventRead(seq, self._t_ns, self._t_ns + 1000),
+                )
+            )
+
+        def stop_capture(self, _run_id):
+            return SimpleNamespace(), []
+
+    monkeypatch.setattr(runner_mod, "WattchClient", FakeClient)
+    monkeypatch.setattr(runner_mod, "_try_create_transient_cgroup", lambda _rid: None)
+    runner = ImpactRunner(socket_path="/tmp/fake.sock", estimator=ImpactEstimator())
+    res = runner.run_command([sys.executable, "-c", "pass"], pre_s=0.0, post_s=0.0, guard_check_s=None)
+    assert res.exit_code == 0
+    assert res.during_metrics.duration_s > 0.0
+    assert source_ids_passed == [[1, 2, 3]]
+    assert ("target-exit", "TARGET_EXIT") in events_seen
+    assert ("target-exit-r1", "TARGET_EXIT") in events_seen
+
+
+def test_cli_compare_rejects_failed_workloads_and_excludes_invalid(monkeypatch, capsys):
+    import json
+    from types import SimpleNamespace
+    from pywattch.impact import cli as cli_mod
+    from pywattch.impact.schema import EstimatePair, ImpactRecord, ValidityStatus
+
+    def _mk_rec(rid, imp_j, validity=ValidityStatus.VALID):
+        pair = EstimatePair(baseline_w=3.0, impact_w=imp_j / 2.0, impact_j=imp_j, uncertainty_w=0.1)
+        return ImpactRecord(
+            run_id=rid,
+            boundary="pkg",
+            claim_wording="ok",
+            duration_s=2.0,
+            measured_pkg_w=3.0 + imp_j / 2.0,
+            measured_pkg_j=6.0 + imp_j,
+            level=pair,
+            drift_adjusted=pair,
+            validity=validity,
+            reasons=[] if validity == ValidityStatus.VALID else ["wrap_discontinuous"],
+            anchor_w=0.0,
+            raw_anchor_gap_w=0.0,
+            model_anchor_gap_w=0.0,
+            ood_distance=0.1,
+            ood_threshold=3.0,
+            in_calibrated_range=True,
+            estimator_version="0.4.2-alpha",
+            model_digest="abc",
+            observer_cost_w=0.0,
+            target_counters={},
+        )
+
+    # Case 1: Candidate B exits non-zero -> comparison_valid=False, delta suppressed, rc=2
+    seq_fail = iter([
+        SimpleNamespace(record=_mk_rec("a1", 10.0), exit_code=0),
+        SimpleNamespace(record=_mk_rec("b1", 1.0), exit_code=1),
+        SimpleNamespace(record=_mk_rec("b2", 1.0), exit_code=1),
+        SimpleNamespace(record=_mk_rec("a2", 10.0), exit_code=0),
+    ])
+
+    class FakeRunner:
+        def __init__(self, **_kw):
+            pass
+
+        def run_command(self, *_a, **_kw):
+            return next(seq_fail)
+
+    monkeypatch.setattr(cli_mod, "ImpactRunner", FakeRunner)
+    rc = cli_mod.main(["compare", "--cmd-a", "true", "--cmd-b", "false", "--no-model", "--format", "json"])
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 2
+    assert out["comparison_valid"] is False
+    assert "workload_failed_exit" in out["comparison_reasons"]
+    assert out["delta"]["impact_j"] is None
+    assert out["summary"]["b"]["failed_exit_count"] == 2
+
+    # Case 2: All runs exit 0, one B run is INVALID -> excluded from median & pairs
+    seq_inv = iter([
+        SimpleNamespace(record=_mk_rec("a1", 10.0), exit_code=0),
+        SimpleNamespace(record=_mk_rec("b1", 8.0), exit_code=0),
+        SimpleNamespace(record=_mk_rec("b2", 999.0, ValidityStatus.INVALID), exit_code=0),
+        SimpleNamespace(record=_mk_rec("a2", 10.0), exit_code=0),
+    ])
+
+    class FakeRunnerInv:
+        def __init__(self, **_kw):
+            pass
+
+        def run_command(self, *_a, **_kw):
+            return next(seq_inv)
+
+    monkeypatch.setattr(cli_mod, "ImpactRunner", FakeRunnerInv)
+    rc2 = cli_mod.main(["compare", "--cmd-a", "true", "--cmd-b", "true", "--no-model", "--format", "json"])
+    out2 = json.loads(capsys.readouterr().out)
+    assert rc2 == 0
+    assert out2["comparison_valid"] is True
+    assert "invalid_measurements_excluded" in out2["comparison_reasons"]
+    assert out2["summary"]["b"]["impact_j"] == 8.0
+    assert out2["delta"]["total_pairs"] == 1
+    assert out2["delta"]["b_lower_pairs"] == 1
+
+    # Case 3: All runs exit 0, but opposing INVALID runs leave 0 usable pairs -> delta suppressed
+    seq_nopairs = iter([
+        SimpleNamespace(record=_mk_rec("a1", 10.0, ValidityStatus.VALID), exit_code=0),
+        SimpleNamespace(record=_mk_rec("b1", 8.0, ValidityStatus.INVALID), exit_code=0),
+        SimpleNamespace(record=_mk_rec("b2", 8.0, ValidityStatus.VALID), exit_code=0),
+        SimpleNamespace(record=_mk_rec("a2", 10.0, ValidityStatus.INVALID), exit_code=0),
+    ])
+
+    class FakeRunnerNoPairs:
+        def __init__(self, **_kw):
+            pass
+
+        def run_command(self, *_a, **_kw):
+            return next(seq_nopairs)
+
+    monkeypatch.setattr(cli_mod, "ImpactRunner", FakeRunnerNoPairs)
+    rc3 = cli_mod.main(["compare", "--cmd-a", "true", "--cmd-b", "true", "--no-model", "--format", "json"])
+    out3 = json.loads(capsys.readouterr().out)
+    assert rc3 == 2
+    assert out3["comparison_valid"] is False
+    assert "insufficient_usable_pairs" in out3["comparison_reasons"]
+    assert out3["delta"]["total_pairs"] == 0
+    assert out3["delta"]["impact_j"] is None
+    assert out3["delta"]["impact_w"] is None
+    assert out3["delta"]["pct_change_j"] is None
+
+
+def test_cli_run_budget_rejects_failed_workload(monkeypatch, capsys):
+    import json
+    from types import SimpleNamespace
+    from pywattch.impact import cli as cli_mod
+    from pywattch.impact.schema import EstimatePair, ImpactRecord, ValidityStatus
+
+    def _mk_rec(imp_j, validity=ValidityStatus.VALID):
+        pair = EstimatePair(baseline_w=3.0, impact_w=imp_j / 2.0, impact_j=imp_j, uncertainty_w=0.1)
+        return ImpactRecord(
+            run_id="r-budget",
+            boundary="pkg",
+            claim_wording="ok",
+            duration_s=2.0,
+            measured_pkg_w=3.0 + imp_j / 2.0,
+            measured_pkg_j=6.0 + imp_j,
+            level=pair,
+            drift_adjusted=pair,
+            validity=validity,
+            reasons=[] if validity == ValidityStatus.VALID else ["wrap_discontinuous"],
+            anchor_w=0.0,
+            raw_anchor_gap_w=0.0,
+            model_anchor_gap_w=0.0,
+            ood_distance=0.1,
+            ood_threshold=3.0,
+            in_calibrated_range=True,
+            estimator_version="0.4.2-alpha",
+            model_digest="abc",
+            observer_cost_w=0.0,
+            target_counters={},
+        )
+
+    # Non-zero target exit under budget must NOT pass the budget gate
+    class FakeRunnerFail:
+        def __init__(self, **_kw):
+            pass
+
+        def run_command(self, *_a, **_kw):
+            return SimpleNamespace(record=_mk_rec(1.0), exit_code=1, cgroup_path=None)
+
+    monkeypatch.setattr(cli_mod, "ImpactRunner", FakeRunnerFail)
+    rc_fail = cli_mod.main(["run", "--no-model", "--budget-j", "10.0", "--format", "json", "--", "false"])
+    out_fail = json.loads(capsys.readouterr().out)
+    assert rc_fail == 2
+    assert out_fail["budget_passed"] is False
+    assert out_fail["budget_reason"] == "workload_failed_exit"
+    assert out_fail["exit_code"] == 1
+
+    # Successful exit under budget passes
+    class FakeRunnerOk:
+        def __init__(self, **_kw):
+            pass
+
+        def run_command(self, *_a, **_kw):
+            return SimpleNamespace(record=_mk_rec(4.0), exit_code=0, cgroup_path=None)
+
+    monkeypatch.setattr(cli_mod, "ImpactRunner", FakeRunnerOk)
+    rc_ok = cli_mod.main(["run", "--no-model", "--budget-j", "10.0", "--format", "json", "--", "true"])
+    out_ok = json.loads(capsys.readouterr().out)
+    assert rc_ok == 0
+    assert out_ok["budget_passed"] is True
+    assert "budget_reason" not in out_ok
+
+    # Text formatting prints FAIL reason instead of OVER BUDGET on failed exit
+    monkeypatch.setattr(cli_mod, "ImpactRunner", FakeRunnerFail)
+    rc_txt = cli_mod.main(["run", "--no-model", "--budget-j", "10.0", "--format", "text", "--", "false"])
+    txt = capsys.readouterr().out
+    assert rc_txt == 2
+    assert "FAIL (workload_failed_exit)" in txt

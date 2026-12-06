@@ -148,6 +148,7 @@ fn main() -> Result<()> {
     let linux_os_paths = LinuxOsPaths {
         proc_stat: args.proc_stat.clone(),
         proc_schedstat: PathBuf::from("/proc/schedstat"),
+        cgroup_cpu_stat: PathBuf::from("/sys/fs/cgroup/cpu.stat"),
         cpu_root: args.cpu_sysfs_root.clone(),
         thermal_root: args.thermal_sysfs_root.clone(),
         wakeup_root: args.wakeup_sources_root.clone(),

@@ -44,18 +44,18 @@ local Unix socket
 
 Later transports may include TCP or named pipes, but the initial production boundary is a local daemon installed by an administrator.
 
-## Wire format (v0.3)
+## Wire format (v0.4)
 
 Every message is one frame:
 
 ```text
 magic            4 bytes   "WCH0"
 wire major       u16 LE    0
-wire minor       u16 LE    3
+wire minor       u16 LE    4
 frame kind       u16 LE
 flags            u16 LE    bit 0 reserved for future protobuf payloads
 payload length   u32 LE    max 16 MiB
-payload          JSON (v0.3)
+payload          JSON (v0.4)
 ```
 
 Frame kinds and payloads:
@@ -65,10 +65,12 @@ Frame kinds and payloads:
 2   HelloResponse     daemon -> client   daemon_name, daemon_version, protocol_version,
                                          node_id, clock_instance_id, sources[]
 3   StartCapture      client -> daemon   run_id, interval_ms, source_ids[] (empty = all),
-                                         event_reads (optional, default false)
+                                         event_reads (optional, default false),
+                                         cgroup_path (optional, protocol 0.4 / ADR 0004)
 4   StopCapture       client -> daemon   run_id
 5   StartCaptureAck   daemon -> client   run_id, accepted_source_ids[],
-                                         event_reads (optional, default false)
+                                         event_reads (optional, default false),
+                                         dynamic_sources[] (optional, protocol 0.4 / ADR 0004)
 6   StopCaptureAck    daemon -> client   run_id, batches_sent, samples_sent
 7   RecordEvent       client -> daemon   run_id, event_id, kind, labels{}
 8   RecordEventAck    daemon -> client   event (with optional read)
@@ -131,6 +133,28 @@ Milestone-only capture and wrap tracking (protocol 0.3.0, see
   When a background wrap guard is active, the source descriptor exposes
   `wattch.wrap_guard_interval_ms` in its `labels`.
 
+Per-capture cgroup telemetry (protocol 0.4.0, see
+[ADR 0004](decisions/0004-cgroup-telemetry-and-impact-estimator.md)):
+
+- `StartCapture` accepts an optional `cgroup_path` (a canonical cgroup v2 leaf
+  under `/sys/fs/cgroup`). When granted, the daemon activates per-capture
+  dynamic raw sources (`cgroup/cpu/usage_ns`,
+  `cgroup/scheduler/voluntary_switches`, `system/scheduler/voluntary_switches`,
+  and `cgroup/scheduler/high_switch_rate`) and returns their `SourceDescriptor`
+  entries in `StartCaptureAck.dynamic_sources` with `local_source_id` values
+  strictly greater than all static `HelloResponse.sources` IDs; their IDs are
+  also included in `StartCaptureAck.accepted_source_ids`.
+- Selective sampling: when `StartCapture.source_ids` is non-empty, backends
+  only sample the subscribed static sources plus any activated dynamic cgroup
+  sources, avoiding unnecessary OS/sysfs reads on milestone or guard checks.
+- Counter-identity preservation: if the daemon's `perf_filtered` switch-rate
+  guard trips (`cgroup/scheduler/high_switch_rate = 1`), perf tracepoint fds
+  are closed immediately and the daemon stops emitting
+  `cgroup/scheduler/voluntary_switches` and
+  `system/scheduler/voluntary_switches` for the rest of the capture rather than
+  substituting `/proc` total-switch counters under the unchanged `perf_filtered`
+  descriptor IDs.
+
 Session flow:
 
 ```text
@@ -173,12 +197,13 @@ Error codes:
 100 INTERNAL
 ```
 
-Control-plane bounds in v0.3:
+Control-plane bounds in v0.4:
 
 ```text
 run_id                     non-empty, no control characters, max 256 UTF-8 bytes
 interval_ms                0 (milestone-only) or at least 10 for the default daemon policy
 source_ids                 unique and no larger than the advertised source set
+cgroup_path                optional; non-empty, no control characters, no `..`, max 512 bytes
 event_id                   non-empty, unique in a capture, no control characters,
                            max 256 UTF-8 bytes
 event kind                 non-empty, no control characters, max 256 UTF-8 bytes
@@ -194,7 +219,7 @@ than silently clamping a request.
 
 ## Compatibility
 
-Writers emit v0.3 frames. Readers accept v0.1, v0.2, and v0.3 frame headers so
+Writers emit v0.4 frames. Readers accept v0.1, v0.2, v0.3, and v0.4 frame headers so
 older raw traces remain replayable. A v0.1 `HelloResponse` decodes with an empty
 `clock_instance_id`; v0.2+ event kinds under a v0.1 header are rejected.
 
@@ -203,9 +228,9 @@ a separate, explicit migration path for v0.1 raw-trace batches up to 256 MiB
 per frame. The larger bound is never used for daemon/client traffic, does not
 apply to v0.2+ traces, and still rejects unbounded legacy frames.
 
-Trace readability is not the same as live protocol negotiation. A v0.3 daemon
-accepts clients with the same `0.3` major/minor version (patch differences are
-allowed); it does not negotiate a live v0.1 or v0.2 session. Legacy traces
+Trace readability is not the same as live protocol negotiation. A v0.4 daemon
+accepts clients with the same `0.4` major/minor version (patch differences are
+allowed); it does not negotiate a live v0.1, v0.2, or v0.3 session. Legacy traces
 therefore remain usable for raw evidence.
 
 Protocol `0.2.1` adds only optional fields (`event_reads` on `StartCapture` and

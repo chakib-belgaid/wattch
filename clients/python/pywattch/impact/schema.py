@@ -71,6 +71,9 @@ class RunObservation:
     wrap_discontinuous: bool = False
     high_switch_rate: bool = False
     observer_cost_w: float | None = None
+    # False when `during_rest` could not have the target's own activity removed (no per-target
+    # counters), i.e. the "rest" features still describe the whole system, target included.
+    target_isolated: bool = True
 
     @property
     def target_pkg_j(self) -> float:
@@ -87,6 +90,7 @@ class ModelPrediction:
     ood_threshold: float
     in_range: bool
     neighbors_used: int
+    local_tail_w: float = 0.0
 
 
 @dataclass(frozen=True)

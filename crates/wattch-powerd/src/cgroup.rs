@@ -19,7 +19,6 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-#[cfg(target_os = "linux")]
 use std::time::Instant;
 #[cfg(target_os = "linux")]
 use tracing::{info, warn};
@@ -28,6 +27,10 @@ use wattch_core::{
 };
 use wattch_daemon::SampleBackend;
 
+/// Total system context-switch rate ceiling (`ctxt/s` from `/proc/stat`, falling
+/// back to filtered voluntary switches only when `/proc/stat` is unavailable).
+/// Kernel `sched_switch` tracepoint cost scales with *total* switches, so the
+/// ceiling guards total switches rather than only filtered voluntary switches.
 pub const DEFAULT_SWITCH_RATE_CEILING_HZ: f64 = 100_000.0;
 
 const SRC_CGROUP_CPU_NS: u32 = 1;
@@ -69,6 +72,53 @@ enum ActiveSwitchBackend {
     Proc,
     #[cfg(target_os = "linux")]
     Perf(linux_perf::PerfSwitchPair),
+    /// Perf tracepoint was disabled after exceeding the switch-rate ceiling.
+    /// Stops emitting `perf_filtered` switch counters rather than mixing `/proc`
+    /// total-switch counters under the same advertised source IDs.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    Tripped,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SwitchRateSource {
+    ProcStatCtxt,
+    PerfVoluntary,
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[derive(Clone, Copy, Debug)]
+struct SwitchRateTracker {
+    last: Option<(SwitchRateSource, Instant, u64)>,
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+impl SwitchRateTracker {
+    fn new() -> Self {
+        Self { last: None }
+    }
+
+    /// Evaluate whether `current_switches` from `source` exceeds `ceiling_hz`
+    /// relative to the retained same-source anchor (`dt > 0.05 s`). Retains the
+    /// prior anchor while `dt <= 0.05 s` so sub-50ms bursts cannot reset the window.
+    fn check_and_update(
+        &mut self,
+        source: SwitchRateSource,
+        now: Instant,
+        current_switches: u64,
+        ceiling_hz: f64,
+    ) -> Option<f64> {
+        let prev = self
+            .last
+            .filter(|(src, _, _)| *src == source)
+            .map(|(_, t, sw)| (t, sw));
+        let tripped = exceeds_switch_rate_ceiling(prev, now, current_switches, ceiling_hz);
+        if prev.map_or(true, |(t, _)| {
+            now.saturating_duration_since(t).as_secs_f64() > 0.05
+        }) {
+            self.last = Some((source, now, current_switches));
+        }
+        tripped
+    }
 }
 
 struct ActiveCgroup {
@@ -76,7 +126,7 @@ struct ActiveCgroup {
     descriptors: Vec<SourceDescriptor>,
     switch_backend: ActiveSwitchBackend,
     #[cfg(target_os = "linux")]
-    last_sys_switches: Option<(Instant, u64)>,
+    rate_tracker: SwitchRateTracker,
     high_switch_rate: bool,
 }
 
@@ -113,7 +163,9 @@ impl CgroupTelemetryBackend {
         temporality: Temporality,
         mut labels: BTreeMap<String, String>,
     ) -> SourceDescriptor {
-        labels.insert("scope".to_string(), "cgroup".to_string());
+        labels
+            .entry("scope".to_string())
+            .or_insert_with(|| "cgroup".to_string());
         SourceDescriptor {
             local_source_id,
             source_uid: format!("linux-cgroup://{}/{path}", self.config.node_id),
@@ -148,9 +200,6 @@ impl SampleBackend for CgroupTelemetryBackend {
         let Some(raw_path) = cgroup_path else {
             return Ok(Vec::new());
         };
-        if self.config.switch_mode == CgroupSwitchMode::Off {
-            return Err("per-cgroup telemetry is disabled (--cgroup-switches=off)".to_string());
-        }
 
         let canonical_root = fs::canonicalize(&self.config.cgroup_root)
             .unwrap_or_else(|_| self.config.cgroup_root.clone());
@@ -263,7 +312,7 @@ impl SampleBackend for CgroupTelemetryBackend {
             descriptors,
             switch_backend,
             #[cfg(target_os = "linux")]
-            last_sys_switches: None,
+            rate_tracker: SwitchRateTracker::new(),
             high_switch_rate: false,
         });
         Ok(out)
@@ -293,7 +342,7 @@ impl SampleBackend for CgroupTelemetryBackend {
         #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
         let mut tripped_ceiling = false;
         let switch_pair: Option<(u64, u64)> = match &mut active.switch_backend {
-            ActiveSwitchBackend::Off => None,
+            ActiveSwitchBackend::Off | ActiveSwitchBackend::Tripped => None,
             ActiveSwitchBackend::Proc => {
                 let cg_sw =
                     read_proc_cgroup_voluntary_switches(&active.path, &self.config.proc_root);
@@ -305,32 +354,65 @@ impl SampleBackend for CgroupTelemetryBackend {
             }
             #[cfg(target_os = "linux")]
             ActiveSwitchBackend::Perf(perf) => {
-                let vals = perf.read();
-                if let Some((_, sys_sw)) = vals {
-                    if let Some((prev_t, prev_sys)) = active.last_sys_switches {
-                        let dt = now.duration_since(prev_t).as_secs_f64();
-                        if dt > 0.05 && sys_sw >= prev_sys {
-                            let rate = (sys_sw - prev_sys) as f64 / dt;
-                            if rate > self.config.switch_rate_ceiling_hz {
-                                tripped_ceiling = true;
-                                warn!(
-                                    rate_hz = rate,
-                                    ceiling_hz = self.config.switch_rate_ceiling_hz,
-                                    "system switch rate exceeded ceiling; disabling perf sched_switch tracepoint to protect observer tax"
-                                );
-                            }
+                // Check total `/proc/stat` context-switch rate BEFORE reading perf fds:
+                // kernel `sched_switch` tracepoint overhead scales with total switches
+                // (including preemptions and short-lived threads), not only voluntary
+                // filtered switches (~0.47x on ping-pong). Both the total-ctxt and
+                // voluntary-fallback paths return `None` symmetrically on the trip batch
+                // while latching `high_switch_rate = 1` and closing perf fds immediately.
+                if let Some(sys_total) = read_proc_stat_ctxt(&self.config.proc_root.join("stat")) {
+                    if let Some(rate) = active.rate_tracker.check_and_update(
+                        SwitchRateSource::ProcStatCtxt,
+                        now,
+                        sys_total,
+                        self.config.switch_rate_ceiling_hz,
+                    ) {
+                        tripped_ceiling = true;
+                        warn!(
+                            rate_hz = rate,
+                            ceiling_hz = self.config.switch_rate_ceiling_hz,
+                            counter = "proc_stat_ctxt",
+                            "system total switch rate exceeded ceiling; disabling perf sched_switch tracepoint to protect observer tax"
+                        );
+                    }
+                    if tripped_ceiling {
+                        None
+                    } else {
+                        perf.read()
+                    }
+                } else {
+                    let vals = perf.read();
+                    if let Some((_, sys_sw)) = vals {
+                        if let Some(rate) = active.rate_tracker.check_and_update(
+                            SwitchRateSource::PerfVoluntary,
+                            now,
+                            sys_sw,
+                            self.config.switch_rate_ceiling_hz,
+                        ) {
+                            tripped_ceiling = true;
+                            warn!(
+                                rate_hz = rate,
+                                ceiling_hz = self.config.switch_rate_ceiling_hz,
+                                counter = "perf_voluntary",
+                                "system switch rate exceeded ceiling; disabling perf sched_switch tracepoint to protect observer tax"
+                            );
                         }
                     }
-                    active.last_sys_switches = Some((now, sys_sw));
+                    if tripped_ceiling {
+                        None
+                    } else {
+                        vals
+                    }
                 }
-                vals
             }
         };
 
         if tripped_ceiling {
             active.high_switch_rate = true;
-            // Drop perf fds immediately to prevent Exp 15 high-rate overhead on subsequent reads.
-            active.switch_backend = ActiveSwitchBackend::Proc;
+            // Drop perf fds immediately to prevent Exp 15 high-rate overhead on subsequent reads,
+            // and stop emitting switch counters under the `perf_filtered` descriptor IDs so raw
+            // consumers never see mixed `/proc` total-switch deltas under unchanged metadata.
+            active.switch_backend = ActiveSwitchBackend::Tripped;
         }
 
         if let Some((cg_sw, sys_sw)) = switch_pair {
@@ -388,6 +470,25 @@ pub fn read_proc_cgroup_voluntary_switches(cgroup_dir: &Path, proc_root: &Path) 
     Some(total)
 }
 
+pub fn exceeds_switch_rate_ceiling(
+    prev: Option<(Instant, u64)>,
+    now: Instant,
+    current_switches: u64,
+    ceiling_hz: f64,
+) -> Option<f64> {
+    let (prev_t, prev_sw) = prev?;
+    let dt = now.saturating_duration_since(prev_t).as_secs_f64();
+    if dt <= 0.05 || current_switches < prev_sw {
+        return None;
+    }
+    let rate = (current_switches - prev_sw) as f64 / dt;
+    if rate > ceiling_hz {
+        Some(rate)
+    } else {
+        None
+    }
+}
+
 pub fn read_proc_stat_ctxt(proc_stat: &Path) -> Option<u64> {
     let raw = fs::read_to_string(proc_stat).ok()?;
     for line in raw.lines() {
@@ -410,7 +511,6 @@ mod linux_perf {
     const PERF_FLAG_PID_CGROUP: libc::c_ulong = 1 << 2;
     const PERF_FLAG_FD_CLOEXEC: libc::c_ulong = 1 << 3;
     const PERF_EVENT_IOC_ENABLE: libc::c_ulong = 0x2400;
-    const PERF_EVENT_IOC_RESET: libc::c_ulong = 0x2403;
     // _IOW('$', 6, char *) on x86_64/arm64 Linux = 0x40082406
     const PERF_EVENT_IOC_SET_FILTER: libc::c_ulong = 0x4008_2406;
 
@@ -553,8 +653,9 @@ mod linux_perf {
             unsafe { libc::close(fd) };
             return Err(format!("PERF_EVENT_IOC_SET_FILTER failed: {err}"));
         }
+        // Freshly opened `disabled = 1` tracepoint fds start at 0, so a separate
+        // `PERF_EVENT_IOC_RESET` ioctl is redundant and would fire 32 extra cross-CPU IPIs.
         unsafe {
-            libc::ioctl(fd, PERF_EVENT_IOC_RESET, 0);
             libc::ioctl(fd, PERF_EVENT_IOC_ENABLE, 0);
         }
         Ok(fd)
@@ -671,6 +772,22 @@ mod tests {
             .configure_cgroup(Some(target_cg.to_str().unwrap()))
             .unwrap();
         assert_eq!(dyn_srcs.len(), 4);
+        let sys_sw_desc = dyn_srcs
+            .iter()
+            .find(|s| s.source_path == "system/scheduler/voluntary_switches")
+            .unwrap();
+        assert_eq!(
+            sys_sw_desc.labels.get("scope").map(String::as_str),
+            Some("system")
+        );
+        let cg_sw_desc = dyn_srcs
+            .iter()
+            .find(|s| s.source_path == "cgroup/scheduler/voluntary_switches")
+            .unwrap();
+        assert_eq!(
+            cg_sw_desc.labels.get("scope").map(String::as_str),
+            Some("cgroup")
+        );
 
         let readings: BTreeMap<u32, RawValue> = backend.sample().into_iter().collect();
         assert_eq!(
@@ -698,5 +815,181 @@ mod tests {
 
         let _ = fs::remove_dir_all(root);
         let _ = fs::remove_dir_all(outside);
+    }
+
+    #[test]
+    fn off_mode_still_exposes_cpu_stat_without_switch_counters() {
+        let root = unique_tmp("off");
+        let cg_root = root.join("cgroup");
+        let target_cg = cg_root.join("wattch-job");
+        fs::create_dir_all(&target_cg).unwrap();
+        fs::write(target_cg.join("cpu.stat"), "usage_usec 42000\n").unwrap();
+
+        let mut backend = CgroupTelemetryBackend::new(CgroupTelemetryConfig {
+            node_id: "test-node".to_string(),
+            cgroup_root: cg_root,
+            proc_root: root.join("proc"),
+            switch_mode: CgroupSwitchMode::Off,
+            switch_rate_ceiling_hz: DEFAULT_SWITCH_RATE_CEILING_HZ,
+        });
+
+        let dyn_srcs = backend
+            .configure_cgroup(Some(target_cg.to_str().unwrap()))
+            .unwrap();
+        assert_eq!(dyn_srcs.len(), 1);
+        assert_eq!(dyn_srcs[0].source_path, "cgroup/cpu/usage_ns");
+        let readings: BTreeMap<u32, RawValue> = backend.sample().into_iter().collect();
+        assert_eq!(
+            readings.get(&SRC_CGROUP_CPU_NS),
+            Some(&RawValue::I64(42_000_000))
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn switch_rate_ceiling_triggers_only_above_threshold_after_min_dt() {
+        use std::time::Duration;
+        let t0 = Instant::now();
+        // No previous sample -> never trips
+        assert_eq!(
+            exceeds_switch_rate_ceiling(None, t0, 500_000, DEFAULT_SWITCH_RATE_CEILING_HZ),
+            None
+        );
+        // Too short interval (<= 50 ms) -> ignored to prevent jitter trips
+        assert_eq!(
+            exceeds_switch_rate_ceiling(
+                Some((t0, 1_000)),
+                t0 + Duration::from_millis(20),
+                100_000,
+                DEFAULT_SWITCH_RATE_CEILING_HZ,
+            ),
+            None
+        );
+        // Below ceiling (50k/s over 0.5 s = 25k switches)
+        assert_eq!(
+            exceeds_switch_rate_ceiling(
+                Some((t0, 10_000)),
+                t0 + Duration::from_millis(500),
+                35_000,
+                DEFAULT_SWITCH_RATE_CEILING_HZ,
+            ),
+            None
+        );
+        // Above ceiling (250k/s over 0.5 s = 125k switches)
+        let rate = exceeds_switch_rate_ceiling(
+            Some((t0, 10_000)),
+            t0 + Duration::from_millis(500),
+            135_000,
+            DEFAULT_SWITCH_RATE_CEILING_HZ,
+        )
+        .expect("should trip above 100k/s");
+        assert!((rate - 250_000.0).abs() < 1.0);
+        // Non-monotonic counter -> ignored
+        assert_eq!(
+            exceeds_switch_rate_ceiling(
+                Some((t0, 50_000)),
+                t0 + Duration::from_millis(500),
+                10_000,
+                DEFAULT_SWITCH_RATE_CEILING_HZ,
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn switch_rate_tracker_retains_anchor_across_short_dt_and_isolates_sources() {
+        use std::time::Duration;
+        let t0 = Instant::now();
+        let mut tracker = SwitchRateTracker::new();
+
+        // Seed ProcStatCtxt anchor at t0
+        assert_eq!(
+            tracker.check_and_update(
+                SwitchRateSource::ProcStatCtxt,
+                t0,
+                1_000_000,
+                DEFAULT_SWITCH_RATE_CEILING_HZ
+            ),
+            None
+        );
+        // Sub-50ms sample (25ms) retains the t0 anchor rather than resetting it
+        assert_eq!(
+            tracker.check_and_update(
+                SwitchRateSource::ProcStatCtxt,
+                t0 + Duration::from_millis(25),
+                1_005_000,
+                DEFAULT_SWITCH_RATE_CEILING_HZ
+            ),
+            None
+        );
+        // At 60ms from t0 (+15k switches => 250k/s > 100k/s), trips against retained t0 anchor
+        let rate = tracker
+            .check_and_update(
+                SwitchRateSource::ProcStatCtxt,
+                t0 + Duration::from_millis(60),
+                1_015_000,
+                DEFAULT_SWITCH_RATE_CEILING_HZ,
+            )
+            .expect("should trip using retained t0 anchor");
+        assert!((rate - 250_000.0).abs() < 1.0);
+
+        // Switching to PerfVoluntary (zero-based domain) reseeds cleanly without false trip
+        assert_eq!(
+            tracker.check_and_update(
+                SwitchRateSource::PerfVoluntary,
+                t0 + Duration::from_millis(200),
+                100,
+                DEFAULT_SWITCH_RATE_CEILING_HZ
+            ),
+            None
+        );
+        // Switching back to ProcStatCtxt (boot-cumulative) reseeds cleanly without false trip
+        assert_eq!(
+            tracker.check_and_update(
+                SwitchRateSource::ProcStatCtxt,
+                t0 + Duration::from_millis(300),
+                9_000_000,
+                DEFAULT_SWITCH_RATE_CEILING_HZ
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn tripped_backend_stops_emitting_switch_counters_and_keeps_high_switch_rate() {
+        let root = unique_tmp("tripped");
+        let leaf = root.join("leaf");
+        fs::create_dir_all(&leaf).unwrap();
+        fs::write(leaf.join("cpu.stat"), "usage_usec 1234\n").unwrap();
+
+        let mut backend = CgroupTelemetryBackend::new(CgroupTelemetryConfig {
+            node_id: "test-node".to_string(),
+            cgroup_root: root.clone(),
+            proc_root: root.join("proc"),
+            switch_mode: CgroupSwitchMode::Proc,
+            switch_rate_ceiling_hz: DEFAULT_SWITCH_RATE_CEILING_HZ,
+        });
+        let descs = backend
+            .configure_cgroup(Some(leaf.to_str().unwrap()))
+            .unwrap();
+        assert_eq!(descs.len(), 4);
+
+        // Simulate post-trip state: backend must stop emitting switch counters under
+        // the existing perf_filtered/proc descriptor IDs while continuing cpu_ns & high_switch_rate=1.
+        let active = backend.active.as_mut().unwrap();
+        active.high_switch_rate = true;
+        active.switch_backend = ActiveSwitchBackend::Tripped;
+
+        let readings = backend.sample();
+        assert!(readings.contains(&(SRC_CGROUP_CPU_NS, RawValue::I64(1_234_000))));
+        assert!(readings.contains(&(SRC_HIGH_SWITCH_RATE, RawValue::I64(1))));
+        assert!(readings
+            .iter()
+            .all(|(id, _)| *id != SRC_CGROUP_VOL_SWITCHES));
+        assert!(readings
+            .iter()
+            .all(|(id, _)| *id != SRC_SYSTEM_VOL_SWITCHES));
+
+        fs::remove_dir_all(&root).unwrap();
     }
 }

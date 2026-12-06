@@ -1,8 +1,8 @@
 {
   "name": "wattch-energy-tests",
-  "displayName": "Energy Tests",
-  "description": "Run energy tests (unit tests for joules) through a Wattch daemon and see per-test energy consumption.",
-  "version": "0.1.0",
+  "displayName": "Wattch Energy & Impact",
+  "description": "Measure counterfactual whole-package energy impact (wattch-impact) and run energy tests through a Wattch daemon.",
+  "version": "0.4.0",
   "publisher": "wattch",
   "license": "(MIT OR Apache-2.0)",
   "repository": {
@@ -55,6 +55,26 @@
       {
         "command": "energyTests.openResults",
         "title": "Energy Tests: Open Results"
+      },
+      {
+        "command": "energyTests.measureCommand",
+        "title": "Wattch: Measure Command Energy Impact",
+        "icon": "$(pulse)"
+      },
+      {
+        "command": "energyTests.compareCommands",
+        "title": "Wattch: Compare Two Commands (A/B ABBA)",
+        "icon": "$(diff)"
+      },
+      {
+        "command": "energyTests.calibrateHost",
+        "title": "Wattch: Calibrate Host Counterfactual Model",
+        "icon": "$(dashboard)"
+      },
+      {
+        "command": "energyTests.checkStatus",
+        "title": "Wattch: Check Daemon & Model Status",
+        "icon": "$(info)"
       }
     ],
     "menus": {
@@ -65,9 +85,19 @@
           "group": "navigation@1"
         },
         {
-          "command": "energyTests.refresh",
+          "command": "energyTests.measureCommand",
           "when": "view == energyTests.testTree",
           "group": "navigation@2"
+        },
+        {
+          "command": "energyTests.calibrateHost",
+          "when": "view == energyTests.testTree",
+          "group": "navigation@3"
+        },
+        {
+          "command": "energyTests.refresh",
+          "when": "view == energyTests.testTree",
+          "group": "navigation@4"
         }
       ],
       "view/item/context": [
@@ -105,6 +135,26 @@
           "type": "number",
           "default": 0,
           "description": "Override per-test repeat count (0 keeps each test's own setting)."
+        },
+        "energyTests.impactModelPath": {
+          "type": "string",
+          "default": "",
+          "description": "Path to calibrated host model JSON for wattch-impact. Empty auto-discovers ~/.cache/wattch/host_model.json."
+        },
+        "energyTests.impactPreSeconds": {
+          "type": "number",
+          "default": 3,
+          "description": "Pre-run baseline window duration in seconds for wattch-impact."
+        },
+        "energyTests.impactPostSeconds": {
+          "type": "number",
+          "default": 3,
+          "description": "Post-run recovery window duration in seconds for wattch-impact."
+        },
+        "energyTests.impactQuickCalibrate": {
+          "type": "boolean",
+          "default": true,
+          "description": "Use the quick ~26 s calibration sweep (recommended on laptops) instead of the ~50 s full sweep."
         }
       }
     }
