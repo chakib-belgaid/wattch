@@ -441,9 +441,6 @@ def extract_interval_slice_metrics(
 
     weighted_sum = 0.0
     total_ov_ns = 0.0
-    nearest_dist = float("inf")
-    nearest_w: float | None = None
-    mid_ns = 0.5 * (t0_ns + t1_ns)
 
     for batch in all_batches:
         m = _sample_by_id(batch)
@@ -462,17 +459,10 @@ def extract_interval_slice_metrics(
         if ov > 0:
             weighted_sum += p_w * ov
             total_ov_ns += ov
-        dist = abs(0.5 * (start_ns + end_ns) - mid_ns)
-        if dist < nearest_dist:
-            nearest_dist = dist
-            nearest_w = p_w
 
-    if total_ov_ns > 0.0:
-        pkg_w = weighted_sum / total_ov_ns
-    elif nearest_w is not None:
-        pkg_w = nearest_w
-    else:
-        raise RuntimeError("no INTERVAL_AVERAGE power samples received during window")
+    if total_ov_ns <= 0.0:
+        raise RuntimeError("no overlapping INTERVAL_AVERAGE power samples received during window")
+    pkg_w = weighted_sum / total_ov_ns
 
     def _avg_power_for(desc: SourceDescriptor | None) -> float | None:
         if desc is None:
@@ -575,6 +565,34 @@ def _cleanup_transient_cgroup(path: Path | None) -> None:
         path.rmdir()
     except OSError:
         pass
+
+
+def _cgroup_has_live_processes(path: Path | None) -> bool:
+    """Return True if `path/cgroup.procs` lists any live PID."""
+    if path is None:
+        return False
+    procs_file = path / "cgroup.procs"
+    try:
+        raw = procs_file.read_text(encoding="utf-8")
+    except OSError:
+        return False
+    for tok in raw.split():
+        try:
+            pid = int(tok)
+        except ValueError:
+            continue
+        if pid <= 0:
+            continue
+        try:
+            os.kill(pid, 0)
+            return True
+        except PermissionError:
+            return True
+        except ProcessLookupError:
+            continue
+        except OSError:
+            continue
+    return False
 
 
 @dataclass(frozen=True)
@@ -769,6 +787,7 @@ class ImpactRunner:
 
         waiter_backend: str | None = None
         target_entered_cgroup = False
+        post_contaminated = False
         try:
             with WattchClient(self.socket_path, client_name="wattch-impact") as client:
                 static_smap = SourceMap.from_sources(
@@ -1009,6 +1028,8 @@ class ImpactRunner:
                         "TARGET_EXIT",
                         require_fresh_after=spawn_batch.batch_sequence_no,
                     )
+                    if _cgroup_has_live_processes(resolved_cg):
+                        post_contaminated = True
 
                     post_batch: RawSampleBatch | None = None
                     if post_s > 0.0:
@@ -1018,6 +1039,8 @@ class ImpactRunner:
                             "RECOVERY_END",
                             require_fresh_after=exit_batch.batch_sequence_no,
                         )
+                        if _cgroup_has_live_processes(resolved_cg):
+                            post_contaminated = True
 
                     client.stop_capture(rid)
 
@@ -1038,6 +1061,13 @@ class ImpactRunner:
                         if post_batch is not None
                         else None
                     )
+                    if post_metrics is not None and (
+                        (post_metrics.tgt_cpu_frac is not None and post_metrics.tgt_cpu_frac > 0.0)
+                        or post_metrics.tgt_wake_s > 0.0
+                    ):
+                        post_contaminated = True
+                    if post_contaminated:
+                        post_metrics = None
 
             pre_slice = (
                 BackgroundSlice(

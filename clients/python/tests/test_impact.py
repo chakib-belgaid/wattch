@@ -1542,3 +1542,131 @@ def test_transient_cgroup_is_exclusive_and_unique(tmp_path, monkeypatch):
     assert cg3 is not None
     cg4 = runner_mod._try_create_transient_cgroup("cmp-01-a")
     assert cg4 is None
+
+
+def test_interval_slice_rejects_non_overlapping_stale_samples():
+    from pywattch._messages import RawSample, RawSampleBatch, SourceDescriptor
+    from pywattch.impact.runner import SourceMap, extract_interval_slice_metrics
+
+    cpu = SourceDescriptor(
+        local_source_id=1,
+        source_uid="apple-powermetrics://local/cpu/package/0/power",
+        node_id="local",
+        backend="apple-powermetrics",
+        kind="CPU_POWER",
+        unit="MILLIWATT",
+        temporality="INTERVAL_AVERAGE",
+        evidence_class="DIRECT_MEASUREMENT",
+        source_path="cpu/package/0/power",
+        clock_domain="monotonic",
+        sampling_mode="POLLING",
+        nominal_period_ns=500_000_000,
+    )
+    elapsed = SourceDescriptor(
+        local_source_id=2,
+        source_uid="apple-powermetrics://local/elapsed",
+        node_id="local",
+        backend="apple-powermetrics",
+        kind="OTHER",
+        unit="NANOSECOND",
+        temporality="INTERVAL_AVERAGE",
+        evidence_class="DIRECT_MEASUREMENT",
+        source_path="system/elapsed_ns",
+        clock_domain="monotonic",
+        sampling_mode="POLLING",
+    )
+    smap = SourceMap.from_sources([cpu, elapsed], n_cpus=4)
+    # Single stale sample ending at t=1.0 s does not overlap window [100 s, 101 s].
+    stale = RawSampleBatch(
+        "r",
+        "local",
+        1,
+        (RawSample(1, 1, 1_000_000_000, 5000.0), RawSample(2, 1, 1_000_000_000, 500_000_000)),
+    )
+    with pytest.raises(RuntimeError, match="no overlapping INTERVAL_AVERAGE"):
+        extract_interval_slice_metrics(
+            [stale],
+            100_000_000_000,
+            101_000_000_000,
+            smap,
+            os0=None,
+            os1=None,
+            subtract_target=False,
+        )
+
+
+def test_post_anchor_omitted_when_target_descendants_remain_active(tmp_path, monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    from pywattch._messages import Event, EventRead, RawSample, RawSampleBatch, RecordEventAck, SourceDescriptor
+    from pywattch.impact import runner as runner_mod
+
+    fake_cg = tmp_path / "leaf-desc"
+    fake_cg.mkdir()
+    (fake_cg / "cgroup.procs").write_text("", encoding="utf-8")
+
+    # Simulate a surviving descendant in the cgroup burning CPU + power during the post window.
+    descs = [
+        SourceDescriptor(1, "f://pkg", "n", "linux-rapl", "CPU_PACKAGE_ENERGY", "MICROJOULE", "CUMULATIVE", "DIRECT_MEASUREMENT", "cpu/package/0/energy", "monotonic", "POLLING"),
+        SourceDescriptor(2, "f://sched", "n", "linux-os", "OTHER", "NANOSECOND", "CUMULATIVE", "OS_TELEMETRY", "scheduler/schedstat/cpu_time_ns", "monotonic", "POLLING"),
+        SourceDescriptor(10, "f://cgcpu", "n", "linux-cgroup", "OTHER", "NANOSECOND", "CUMULATIVE", "OS_TELEMETRY", "cgroup/cpu/usage_ns", "monotonic", "POLLING"),
+        SourceDescriptor(11, "f://cgsw", "n", "linux-cgroup", "OTHER", "COUNTER", "CUMULATIVE", "OS_TELEMETRY", "cgroup/scheduler/voluntary_switches", "monotonic", "POLLING"),
+        SourceDescriptor(12, "f://syssw", "n", "linux-cgroup", "OTHER", "COUNTER", "CUMULATIVE", "OS_TELEMETRY", "system/scheduler/voluntary_switches", "monotonic", "POLLING"),
+    ]
+
+    class FakeClient:
+        def __init__(self, *_a, **_kw):
+            self.sources = list(descs)
+            self._seq = 0
+            self._on_raw = None
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return None
+
+        def start_capture(self, *_a, on_raw_batch=None, **_kw):
+            self._on_raw = on_raw_batch
+            return SimpleNamespace(event_reads=True)
+
+        def record_event(self, run_id, event_id, kind, *_a, **_kw):
+            self._seq += 1
+            # 1=PRE_START (0s), 2=SPAWN (1s, 10W), 3=EXIT (2s, 14W), 4=RECOVERY_END (3s, 14W with surviving cg activity!)
+            t_ns = self._seq * 1_000_000_000
+            pkg_uj = {1: 0.0, 2: 10e6, 3: 24e6, 4: 38e6}[self._seq]
+            cg_ns = {1: 0, 2: 0, 3: 500_000_000, 4: 1_000_000_000}[self._seq]
+            sched_ns = {1: 0, 2: 100_000_000, 3: 700_000_000, 4: 1_300_000_000}[self._seq]
+            cg_sw = {1: 0, 2: 0, 3: 200, 4: 400}[self._seq]
+            sys_sw = {1: 0, 2: 50, 3: 300, 4: 550}[self._seq]
+            b = RawSampleBatch(
+                run_id,
+                "n",
+                self._seq,
+                (
+                    RawSample(1, self._seq, t_ns, pkg_uj),
+                    RawSample(2, self._seq, t_ns, sched_ns),
+                    RawSample(10, self._seq, t_ns, cg_ns),
+                    RawSample(11, self._seq, t_ns, cg_sw),
+                    RawSample(12, self._seq, t_ns, sys_sw),
+                ),
+            )
+            self._on_raw(b)
+            return RecordEventAck(Event(event_id, run_id, "n", t_ns, kind, {}, read=EventRead(self._seq, t_ns, t_ns + 1000)))
+
+        def stop_capture(self, _rid):
+            return SimpleNamespace(), []
+
+    monkeypatch.setattr(runner_mod, "WattchClient", FakeClient)
+    runner = runner_mod.ImpactRunner(socket_path="/tmp/fake.sock", estimator=ImpactEstimator())
+    res = runner.run_command(
+        [sys.executable, "-c", "pass"],
+        pre_s=0.02,
+        post_s=0.02,
+        cgroup_path=str(fake_cg),
+        guard_check_s=None,
+    )
+    # Contaminated post anchor (14 W from surviving child) must be excluded, keeping clean pre baseline (10 W) -> impact ~4 W.
+    assert res.post_metrics is None
+    assert abs(res.record.level.baseline_w - 10.0) < 1e-6
+    assert abs(res.record.level.impact_w - 4.0) < 1e-6
