@@ -1301,3 +1301,29 @@ def test_cli_compare_rejects_failed_workloads_and_excludes_invalid(monkeypatch, 
     assert out2["summary"]["b"]["impact_j"] == 8.0
     assert out2["delta"]["total_pairs"] == 1
     assert out2["delta"]["b_lower_pairs"] == 1
+
+    # Case 3: All runs exit 0, but opposing INVALID runs leave 0 usable pairs -> delta suppressed
+    seq_nopairs = iter([
+        SimpleNamespace(record=_mk_rec("a1", 10.0, ValidityStatus.VALID), exit_code=0),
+        SimpleNamespace(record=_mk_rec("b1", 8.0, ValidityStatus.INVALID), exit_code=0),
+        SimpleNamespace(record=_mk_rec("b2", 8.0, ValidityStatus.VALID), exit_code=0),
+        SimpleNamespace(record=_mk_rec("a2", 10.0, ValidityStatus.INVALID), exit_code=0),
+    ])
+
+    class FakeRunnerNoPairs:
+        def __init__(self, **_kw):
+            pass
+
+        def run_command(self, *_a, **_kw):
+            return next(seq_nopairs)
+
+    monkeypatch.setattr(cli_mod, "ImpactRunner", FakeRunnerNoPairs)
+    rc3 = cli_mod.main(["compare", "--cmd-a", "true", "--cmd-b", "true", "--no-model", "--format", "json"])
+    out3 = json.loads(capsys.readouterr().out)
+    assert rc3 == 2
+    assert out3["comparison_valid"] is False
+    assert "insufficient_usable_pairs" in out3["comparison_reasons"]
+    assert out3["delta"]["total_pairs"] == 0
+    assert out3["delta"]["impact_j"] is None
+    assert out3["delta"]["impact_w"] is None
+    assert out3["delta"]["pct_change_j"] is None

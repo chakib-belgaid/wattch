@@ -622,7 +622,7 @@ def _cmd_compare(args: argparse.Namespace) -> int:
                 if rb.drift_adjusted.impact_j < ra.drift_adjusted.impact_j:
                     b_lower += 1
 
-    if failed_any:
+    if failed_any or usable_pairs == 0:
         d_j = None
         d_w = None
         pct_j = None
