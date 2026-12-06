@@ -274,7 +274,7 @@ def test_impact_runner_and_cli_end_to_end(tmp_path, capsys):
 
     # Constant 10 W background + 4 W target during window (monotonically integrated over real time).
     t0 = time.monotonic()
-    state = {"e_uj": 0.0, "last_t": t0, "phase": 0}
+    state = {"e_uj": 0.0, "bg_ns": 0, "cg_ns": 0, "last_t": t0}
 
     def value_fn(tick: int):
         now = time.monotonic()
@@ -282,15 +282,16 @@ def test_impact_runner_and_cli_end_to_end(tmp_path, capsys):
         # tick 0=start, 1=PRE_WINDOW_START, 2=TARGET_SPAWN, 3=TARGET_EXIT, 4=RECOVERY_END
         power_w = 14.0 if tick == 3 else 10.0
         state["e_uj"] += power_w * dt * 1e6
+        state["bg_ns"] += int(0.2 * dt * 1e9)
+        if tick == 3:
+            state["cg_ns"] += int(0.5 * dt * 1e9)
         state["last_t"] = now
-        elapsed_ns = int((now - t0) * 1e9)
-        cg_ns = int(0.5 * elapsed_ns) if tick >= 3 else 0
         cg_sw = 500 if tick >= 3 else 0
         sys_sw = int(100 * (now - t0)) + cg_sw
         return [
             (1, {"type": "f64", "value": state["e_uj"]}),
-            (2, {"type": "i64", "value": int(0.2 * elapsed_ns) + cg_ns}),
-            (10, {"type": "i64", "value": cg_ns}),
+            (2, {"type": "i64", "value": state["bg_ns"] + state["cg_ns"]}),
+            (10, {"type": "i64", "value": state["cg_ns"]}),
             (11, {"type": "i64", "value": cg_sw}),
             (12, {"type": "i64", "value": sys_sw}),
             (13, {"type": "i64", "value": 0}),
