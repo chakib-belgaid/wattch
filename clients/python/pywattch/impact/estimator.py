@@ -11,7 +11,7 @@ from .schema import (
     ValidityStatus,
 )
 
-ESTIMATOR_VERSION = "0.4.2-alpha"
+ESTIMATOR_VERSION = "0.4.2"
 DEFAULT_CLAIM_WORDING = (
     "Measured whole-package energy impact (measured boundary minus estimated "
     "rest-of-system counterfactual baseline); not the target's private energy."

@@ -31,7 +31,7 @@ from .meter import (
     measure_energy,
 )
 
-__version__ = "0.4.0"
+__version__ = "0.4.2"
 
 __all__ = [
     "DEFAULT_SOCKET_PATH",

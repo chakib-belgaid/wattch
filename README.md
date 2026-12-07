@@ -21,7 +21,7 @@ What did this software version cause the system to do?
 
 That covers direct energy and runtime, and over time wakeups, C-state behaviour, scheduling effects, idle recovery, and AI-specific spans such as requests, tokens, tool calls and agent steps.
 
-> **Status: v0.3.0, active development.** Protocol v0.3.0 (with daemon-stamped events, milestone-only capture via `--interval-ms 0`, and daemon-tracked RAPL `wrap_count` beside raw counters), the `linux-rapl`, `linux-perf-rapl`, `apple-powermetrics`, Linux OS telemetry, and `synthetic` backends, the `wattch` CLI (`sources`, `capture`, `run`, `inspect`, `validate`), `wattch-mcp`, and `pywattch` work end to end. APIs and the wire format may still change before v1.0.
+> **Status: v0.4.2, active development.** Protocol v0.4.0 (with daemon-stamped events, milestone-only capture via `--interval-ms 0`, daemon-tracked RAPL `wrap_count`, and per-capture cgroup/C-state telemetry per ADR 0004), the `linux-rapl`, `linux-perf-rapl`, `apple-powermetrics`, Linux OS telemetry, and `synthetic` backends, the `wattch` CLI (`sources`, `capture`, `run`, `inspect`, `validate`), `wattch-mcp`, `pywattch`, and `wattch-impact` work end to end. APIs and the wire format may still change before v1.0.
 
 ## Why a daemon?
 
@@ -78,6 +78,19 @@ print(meter.get_trace().total_joules)
 ```
 
 `pywattch` keeps pyJoules' concepts (meter, decorator, context manager, handlers) but reads energy through the daemon instead of RAPL files. More in [clients/python/README.md](clients/python/README.md).
+
+### Counterfactual impact CLI (`wattch-impact`) & validated envelope (v0.4.2)
+
+```bash
+wattch-impact calibrate --quick --format text
+wattch-impact run --format text -- python3 script.py
+wattch-impact compare --repeats 2 --cmd-a "python3 old.py" --cmd-b "python3 new.py"
+```
+
+Bare-metal validation on Linux 7.0 / Intel Rocket Lake (`i7-11700F`, 8C/16T, HWP `balance_performance`, ADR 0004):
+
+- **Instrumentation overhead:** milestone-only RAPL agreement within `0.04%` (`142.8 µs` median event-read age); active `pidfd` + selective-sampling capture adds `+0.0281 W` (`<= +0.030 W`) sustained overhead (`+0.0066 W` selective guard delta over milestone-only) plus `+0.262 J` one-shot `perf_event_open`/`close` setup per capture (`+0.0266 W` total at `52 s`, `+0.0475 W` at `26 s`). An automatic `100,000 switches/s` guard (`101.6k ctxt/s` empirical knee) trips to zero-hook fallback on high-switch-rate workloads.
+- **Supported regime & explicit abstention:** `100%` (`15/15`) `5 W` leave-one-out calibration band coverage across stationary `idle_light` (`cpu_frac <= 0.01`) and `moderate` (`0.01 < cpu_frac <= 0.05`) backgrounds (`0.235–0.315 W` stationary matched-run MAE; `0.120–0.128 W` regime-matched, rising to `0.715 W` unconditional when background HWP/wake regimes shift across launches; `4.7–22.9×` MAE reduction under transient background drift vs unadjusted pre/post level). On heavy single-core and multi-core Turbo Boost cliffs (`cpu_frac > 0.05`, `0/7` `5 W` LOO band coverage under `(wake_s, cpu_frac)` P-state degeneracy and `/proc/schedstat` tickless flush lag), `wattch-impact` explicitly abstains (`DEGRADED` when anchored, `INVALID` when unanchored with `calibration_high_variance`).
 
 ### Energy tests
 
