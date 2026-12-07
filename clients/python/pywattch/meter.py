@@ -25,7 +25,12 @@ from ._messages import RawSampleBatch, SourceDescriptor, StopCaptureAck
 from .client import WattchClient
 from .errors import WattchError
 
-_ENERGY_UNIT_TO_JOULES = {"JOULE": 1.0, "MICROJOULE": 1e-6, "JOULE_2_NEG_32": 2.0 ** -32}
+_ENERGY_UNIT_TO_JOULES = {
+    "JOULE": 1.0,
+    "MILLIJOULE": 1e-3,
+    "MICROJOULE": 1e-6,
+    "JOULE_2_NEG_32": 2.0 ** -32,
+}
 _POWER_UNIT_TO_WATTS = {"WATT": 1.0, "MILLIWATT": 1e-3}
 
 
@@ -91,6 +96,17 @@ def trapezoidal_joules(points: list[tuple[int, float]]) -> float:
     return total
 
 
+def _has_declared_disjoint_group(descriptors: list[SourceDescriptor]) -> bool:
+    """True only when every descriptor shares one disjoint group with unique members."""
+    if not descriptors:
+        return False
+    groups = {d.labels.get("wattch.disjoint_group", "").strip() for d in descriptors}
+    if len(groups) != 1 or "" in groups:
+        return False
+    members = [d.labels.get("wattch.disjoint_member", "").strip() for d in descriptors]
+    return all(members) and len(set(members)) == len(members)
+
+
 def _select_top_level_cumulative_domains(
     descriptors: list[SourceDescriptor],
 ) -> tuple[str, ...]:
@@ -98,9 +114,12 @@ def _select_top_level_cumulative_domains(
 
     Excludes child zones whose ``parent_source_uid`` is also present in the
     capture (e.g., RAPL ``core``/``dram`` under ``package``), avoids summing
-    duplicate MSR + MMIO RAPL driver namespaces for the same hardware, and
-    avoids summing a platform-wide ``PLATFORM_ENERGY`` (``psys``) zone on top
-    of ``CPU_PACKAGE_ENERGY`` zones.
+    duplicate MSR + MMIO RAPL driver namespaces for the same hardware, avoids
+    summing a platform-wide ``PLATFORM_ENERGY`` (``psys``) zone on top of
+    ``CPU_PACKAGE_ENERGY`` zones, and keeps ``GPU_ENERGY`` separate from CPU
+    domains in ``total_joules`` unless all top-level domains explicitly declare
+    a shared ``wattch.disjoint_group`` with unique ``wattch.disjoint_member``
+    labels (per ``docs/powerd.md``).
     """
     cumulative = [
         d
@@ -128,6 +147,11 @@ def _select_top_level_cumulative_domains(
     kinds = {d.kind for d in roots}
     if "CPU_PACKAGE_ENERGY" in kinds and "PLATFORM_ENERGY" in kinds:
         roots = [d for d in roots if d.kind != "PLATFORM_ENERGY"]
+
+    kinds = {d.kind for d in roots}
+    has_cpu_or_platform = bool(kinds & {"CPU_PACKAGE_ENERGY", "PLATFORM_ENERGY"})
+    if has_cpu_or_platform and "GPU_ENERGY" in kinds and not _has_declared_disjoint_group(roots):
+        roots = [d for d in roots if d.kind != "GPU_ENERGY"]
 
     return tuple(dict.fromkeys(d.source_path for d in roots))
 

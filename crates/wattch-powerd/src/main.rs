@@ -5,6 +5,7 @@ use wattch_daemon::{DaemonIdentity, PeerPolicy, SampleBackend, ServerConfig, Soc
 use wattch_powerd::cgroup::{CgroupSwitchMode, CgroupTelemetryBackend, CgroupTelemetryConfig};
 use wattch_powerd::composite::{CloneSampleBackend, CompositeBackend};
 use wattch_powerd::linux_os::{LinuxOsBackend, LinuxOsPaths};
+use wattch_powerd::nvidia_nvml::{NvidiaNvmlBackend, NvmlError};
 use wattch_powerd::perf_rapl::{PerfRaplBackend, PerfRaplPaths};
 use wattch_powerd::powermetrics::PowermetricsBackend;
 use wattch_powerd::rapl::RaplBackend;
@@ -15,16 +16,28 @@ type BackendFactory = Box<dyn Fn() -> Box<dyn SampleBackend> + Send + Sync>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 enum BackendChoice {
     /// Pick apple-powermetrics on macOS; powercap RAPL, then perf RAPL,
-    /// then synthetic on Linux (perf-first awaits live acceptance).
+    /// then nvidia-nvml, then synthetic on Linux (perf-first awaits live acceptance).
     Auto,
     /// Linux RAPL via the powercap sysfs interface (usually needs privilege).
     LinuxRapl,
     /// Linux perf RAPL, raw 2^-32 J counts (requires CAP_PERFMON).
     LinuxPerfRapl,
+    /// NVIDIA GPU power, cumulative energy, and context telemetry via NVML (Linux).
+    NvidiaNvml,
     /// Apple powermetrics CPU/GPU/ANE estimates (macOS, requires root).
     ApplePowermetrics,
     /// Deterministic synthetic laptop topology, no privilege required.
     Synthetic,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+enum NvidiaChoice {
+    /// Compose NVIDIA NVML sources alongside real Linux powermeters when available.
+    Auto,
+    /// Require NVIDIA NVML sources and fail startup when unavailable.
+    On,
+    /// Do not probe or compose NVIDIA NVML sources.
+    Off,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
@@ -104,6 +117,10 @@ struct Args {
     #[arg(long, value_enum, default_value_t = OsTelemetryChoice::Auto)]
     os_telemetry: OsTelemetryChoice,
 
+    /// Compose NVIDIA NVML GPU power/energy/context sources with the powermeter (Linux).
+    #[arg(long, value_enum, default_value_t = NvidiaChoice::Auto)]
+    nvidia: NvidiaChoice,
+
     /// Linux proc-stat path (overridable for containers and tests).
     #[arg(long, default_value = "/proc/stat")]
     proc_stat: PathBuf,
@@ -182,38 +199,76 @@ fn main() -> Result<()> {
         BackendChoice::LinuxRapl => {
             let probed = RaplBackend::new(&args.powercap_root, &args.node_id)
                 .context("linux-rapl backend unavailable")?;
+            let nvidia = resolve_nvidia_attachment(args.nvidia, &args.node_id, true)?;
             (
                 BackendChoice::LinuxRapl,
-                make_backend_factory(probed, os_telemetry.clone(), cgroup_telemetry.clone())?,
+                make_backend_factory(
+                    probed,
+                    nvidia,
+                    os_telemetry.clone(),
+                    cgroup_telemetry.clone(),
+                )?,
             )
         }
         BackendChoice::LinuxPerfRapl => {
             let probed = PerfRaplBackend::new(&perf_paths(&args), &args.node_id).context(
                 "linux-perf-rapl backend unavailable; needs Linux, CAP_PERFMON (or perf_event_paranoid < 1) and a kernel power PMU",
             )?;
+            let nvidia = resolve_nvidia_attachment(args.nvidia, &args.node_id, true)?;
             (
                 BackendChoice::LinuxPerfRapl,
-                make_backend_factory(probed, os_telemetry.clone(), cgroup_telemetry.clone())?,
+                make_backend_factory(
+                    probed,
+                    nvidia,
+                    os_telemetry.clone(),
+                    cgroup_telemetry.clone(),
+                )?,
+            )
+        }
+        BackendChoice::NvidiaNvml => {
+            if args.nvidia == NvidiaChoice::Off {
+                anyhow::bail!("--backend nvidia-nvml conflicts with --nvidia off");
+            }
+            let probed = NvidiaNvmlBackend::new(&args.node_id).context(
+                "nvidia-nvml backend unavailable; needs Linux with NVIDIA drivers (libnvidia-ml.so.1) and a readable GPU power/energy source",
+            )?;
+            (
+                BackendChoice::NvidiaNvml,
+                make_backend_factory(probed, None, os_telemetry.clone(), cgroup_telemetry.clone())?,
             )
         }
         BackendChoice::Auto if !cfg!(target_os = "macos") => {
             select_linux_auto_backend(&args, os_telemetry.clone(), cgroup_telemetry.clone())?
         }
         BackendChoice::Auto | BackendChoice::ApplePowermetrics => {
+            let nvidia = resolve_nvidia_attachment(args.nvidia, &args.node_id, false)?;
             let probed = PowermetricsBackend::new(&args.node_id, args.powermetrics_interval_ms)
                 .context(
                     "apple-powermetrics backend unavailable; on macOS run wattch-powerd as root",
                 )?;
             (
                 BackendChoice::ApplePowermetrics,
-                make_backend_factory(probed, os_telemetry.clone(), cgroup_telemetry.clone())?,
+                make_backend_factory(
+                    probed,
+                    nvidia,
+                    os_telemetry.clone(),
+                    cgroup_telemetry.clone(),
+                )?,
             )
         }
         BackendChoice::Synthetic => {
+            // Keep `--backend synthetic` deterministic under `--nvidia auto`;
+            // attach real GPU readings only when explicitly requested with `--nvidia on`.
+            let nvidia = resolve_nvidia_attachment(args.nvidia, &args.node_id, false)?;
             let probed = SyntheticBackend::new(&args.node_id, args.seed);
             (
                 BackendChoice::Synthetic,
-                make_backend_factory(probed, os_telemetry.clone(), cgroup_telemetry.clone())?,
+                make_backend_factory(
+                    probed,
+                    nvidia,
+                    os_telemetry.clone(),
+                    cgroup_telemetry.clone(),
+                )?,
             )
         }
     };
@@ -289,15 +344,51 @@ fn perf_paths(args: &Args) -> PerfRaplPaths {
     }
 }
 
+fn resolve_nvidia_attachment(
+    choice: NvidiaChoice,
+    node_id: &str,
+    allow_auto: bool,
+) -> Result<Option<NvidiaNvmlBackend>> {
+    resolve_nvidia_attachment_with(choice, node_id, allow_auto, NvidiaNvmlBackend::new)
+}
+
+fn resolve_nvidia_attachment_with(
+    choice: NvidiaChoice,
+    node_id: &str,
+    allow_auto: bool,
+    probe_nvml: impl FnOnce(&str) -> Result<NvidiaNvmlBackend, NvmlError>,
+) -> Result<Option<NvidiaNvmlBackend>> {
+    match choice {
+        NvidiaChoice::Off => Ok(None),
+        NvidiaChoice::On => Ok(Some(probe_nvml(node_id).context(
+            "required NVIDIA NVML backend unavailable; needs Linux with NVIDIA drivers (libnvidia-ml.so.1) and a readable GPU power/energy source",
+        )?)),
+        NvidiaChoice::Auto if allow_auto => match probe_nvml(node_id) {
+            Ok(backend) => Ok(Some(backend)),
+            Err(error) => {
+                tracing::info!(error = %error, "NVIDIA NVML unavailable; continuing");
+                Ok(None)
+            }
+        },
+        NvidiaChoice::Auto => Ok(None),
+    }
+}
+
 fn select_linux_auto_backend(
     args: &Args,
     os_telemetry: Option<LinuxOsBackend>,
     cgroup_telemetry: Option<CgroupTelemetryBackend>,
 ) -> Result<(BackendChoice, BackendFactory)> {
-    select_linux_auto_backend_with_perf(args, os_telemetry, cgroup_telemetry, PerfRaplBackend::new)
+    select_linux_auto_backend_with_probes(
+        args,
+        os_telemetry,
+        cgroup_telemetry,
+        PerfRaplBackend::new,
+        NvidiaNvmlBackend::new,
+    )
 }
 
-fn select_linux_auto_backend_with_perf(
+fn select_linux_auto_backend_with_probes(
     args: &Args,
     os_telemetry: Option<LinuxOsBackend>,
     cgroup_telemetry: Option<CgroupTelemetryBackend>,
@@ -305,6 +396,7 @@ fn select_linux_auto_backend_with_perf(
         &PerfRaplPaths,
         &str,
     ) -> Result<PerfRaplBackend, wattch_powerd::perf_rapl::PerfRaplError>,
+    probe_nvml: impl FnOnce(&str) -> Result<NvidiaNvmlBackend, NvmlError>,
 ) -> Result<(BackendChoice, BackendFactory)> {
     // Keep powercap first until the physical perf/powercap acceptance gate passes.
     let powercap = RaplBackend::new(&args.powercap_root, &args.node_id)
@@ -321,28 +413,41 @@ fn select_linux_auto_backend_with_perf(
         });
     match powercap {
         Ok(probed) => {
+            let nvidia =
+                resolve_nvidia_attachment_with(args.nvidia, &args.node_id, true, probe_nvml)?;
             return Ok((
                 BackendChoice::LinuxRapl,
-                make_backend_factory(probed, os_telemetry, cgroup_telemetry)?,
-            ))
+                make_backend_factory(probed, nvidia, os_telemetry, cgroup_telemetry)?,
+            ));
         }
         Err(error) => tracing::info!(error=%error, "powercap RAPL unavailable; trying perf RAPL"),
     }
     match probe_perf(&perf_paths(args), &args.node_id) {
         Ok(probed) => {
+            let nvidia =
+                resolve_nvidia_attachment_with(args.nvidia, &args.node_id, true, probe_nvml)?;
             return Ok((
                 BackendChoice::LinuxPerfRapl,
-                make_backend_factory(probed, os_telemetry, cgroup_telemetry)?,
-            ))
+                make_backend_factory(probed, nvidia, os_telemetry, cgroup_telemetry)?,
+            ));
         }
         Err(error) => {
-            tracing::info!(error=%error, "perf RAPL unavailable; falling back to synthetic")
+            tracing::info!(error=%error, "perf RAPL unavailable; trying NVIDIA NVML");
         }
+    }
+    if let Some(probed) =
+        resolve_nvidia_attachment_with(args.nvidia, &args.node_id, true, probe_nvml)?
+    {
+        return Ok((
+            BackendChoice::NvidiaNvml,
+            make_backend_factory(probed, None, os_telemetry, cgroup_telemetry)?,
+        ));
     }
     Ok((
         BackendChoice::Synthetic,
         make_backend_factory(
             SyntheticBackend::new(&args.node_id, args.seed),
+            None,
             os_telemetry,
             cgroup_telemetry,
         )?,
@@ -351,16 +456,20 @@ fn select_linux_auto_backend_with_perf(
 
 fn make_backend_factory<B>(
     powermeter: B,
+    nvidia: Option<NvidiaNvmlBackend>,
     os_telemetry: Option<LinuxOsBackend>,
     cgroup_telemetry: Option<CgroupTelemetryBackend>,
 ) -> Result<BackendFactory>
 where
     B: SampleBackend + Clone + Sync + 'static,
 {
-    if os_telemetry.is_none() && cgroup_telemetry.is_none() {
+    if nvidia.is_none() && os_telemetry.is_none() && cgroup_telemetry.is_none() {
         return Ok(Box::new(move || Box::new(powermeter.clone())));
     }
     let mut children: Vec<Box<dyn CloneSampleBackend>> = vec![Box::new(powermeter)];
+    if let Some(gpu) = nvidia {
+        children.push(Box::new(gpu));
+    }
     if let Some(os) = os_telemetry {
         children.push(Box::new(os));
     }
@@ -401,6 +510,8 @@ mod tests {
             "/definitely/missing/powercap",
             "--perf-event-source-root",
             "/definitely/missing/pmu",
+            "--nvidia",
+            "off",
         ])
         .unwrap();
         let (choice, factory) = select_linux_auto_backend(&args, None, None).unwrap();
@@ -425,6 +536,8 @@ mod tests {
             root.to_str().unwrap(),
             "--perf-event-source-root",
             "/definitely/missing/pmu",
+            "--nvidia",
+            "off",
         ])
         .unwrap();
         let (choice, factory) = select_linux_auto_backend(&args, None, None).unwrap();
@@ -481,11 +594,14 @@ mod tests {
             root.join("cpuinfo").to_str().unwrap(),
         ])
         .unwrap();
-        let (choice, factory) =
-            select_linux_auto_backend_with_perf(&args, None, None, |paths, node| {
-                PerfRaplBackend::with_opener(paths, node, &mut Opener)
-            })
-            .unwrap();
+        let (choice, factory) = select_linux_auto_backend_with_probes(
+            &args,
+            None,
+            None,
+            |paths, node| PerfRaplBackend::with_opener(paths, node, &mut Opener),
+            |_| Err(NvmlError::Unavailable("stubbed".to_string())),
+        )
+        .unwrap();
         assert_eq!(choice, BackendChoice::LinuxPerfRapl);
         let mut backend = factory();
         assert_eq!(backend.descriptors()[0].backend, "linux-perf-rapl");
@@ -494,6 +610,178 @@ mod tests {
             vec![(1, wattch_core::RawValue::I64(65536))]
         );
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    fn fake_nvidia_backend(node_id: &str) -> Result<NvidiaNvmlBackend, NvmlError> {
+        use wattch_powerd::nvidia_nvml::{
+            GpuDeviceInfo, GpuMemoryInfo, GpuUtilization, NvmlDeviceHandle, NvmlProvider,
+            NvmlReadError,
+        };
+        struct StubGpu(GpuDeviceInfo);
+        impl NvmlDeviceHandle for StubGpu {
+            fn info(&self) -> &GpuDeviceInfo {
+                &self.0
+            }
+            fn total_energy_mj(&mut self) -> Result<u64, NvmlReadError> {
+                Ok(500_000)
+            }
+            fn power_usage_mw(&mut self) -> Result<u32, NvmlReadError> {
+                Ok(120_000)
+            }
+            fn sm_clock_mhz(&mut self) -> Result<u32, NvmlReadError> {
+                Ok(2_400)
+            }
+            fn mem_clock_mhz(&mut self) -> Result<u32, NvmlReadError> {
+                Ok(10_500)
+            }
+            fn temperature_c(&mut self) -> Result<u32, NvmlReadError> {
+                Ok(58)
+            }
+            fn utilization_rates(&mut self) -> Result<GpuUtilization, NvmlReadError> {
+                Ok(GpuUtilization {
+                    gpu_percent: 65,
+                    memory_percent: 40,
+                })
+            }
+            fn memory_info(&mut self) -> Result<GpuMemoryInfo, NvmlReadError> {
+                Ok(GpuMemoryInfo {
+                    used_bytes: 4_000_000_000,
+                    total_bytes: 12_000_000_000,
+                })
+            }
+        }
+        struct StubProvider;
+        impl NvmlProvider for StubProvider {
+            fn discover(&mut self) -> Result<Vec<Box<dyn NvmlDeviceHandle>>, NvmlError> {
+                Ok(vec![Box::new(StubGpu(GpuDeviceInfo {
+                    index: 0,
+                    uuid: "GPU-stub-0".to_string(),
+                    name: "NVIDIA GeForce RTX 4070".to_string(),
+                    pci_bus_id: "0000:01:00.0".to_string(),
+                    driver_version: "560.35.03".to_string(),
+                }))])
+            }
+        }
+        NvidiaNvmlBackend::with_provider(node_id, &mut StubProvider)
+    }
+
+    #[test]
+    fn parses_nvidia_backend_and_flag() {
+        let args = Args::try_parse_from([
+            "wattch-powerd",
+            "--backend",
+            "nvidia-nvml",
+            "--nvidia",
+            "on",
+        ])
+        .unwrap();
+        assert_eq!(args.backend, BackendChoice::NvidiaNvml);
+        assert_eq!(args.nvidia, NvidiaChoice::On);
+    }
+
+    #[test]
+    fn auto_composes_powercap_and_nvidia_when_both_available() {
+        let root = std::env::temp_dir().join(format!(
+            "wattch-auto-powercap-nvidia-{}",
+            std::process::id()
+        ));
+        let zone = root.join("intel-rapl:0");
+        std::fs::create_dir_all(&zone).unwrap();
+        std::fs::write(zone.join("name"), "package-0").unwrap();
+        std::fs::write(zone.join("energy_uj"), "1000000").unwrap();
+        let args = Args::try_parse_from([
+            "wattch-powerd",
+            "--powercap-root",
+            root.to_str().unwrap(),
+            "--perf-event-source-root",
+            "/definitely/missing/pmu",
+        ])
+        .unwrap();
+        let (choice, factory) = select_linux_auto_backend_with_probes(
+            &args,
+            None,
+            None,
+            |_, _| {
+                Err(wattch_powerd::perf_rapl::PerfRaplError::NoPowerPmu(
+                    "/missing".into(),
+                ))
+            },
+            fake_nvidia_backend,
+        )
+        .unwrap();
+        assert_eq!(choice, BackendChoice::LinuxRapl);
+        let backend = factory();
+        let backends: std::collections::BTreeSet<&str> = backend
+            .descriptors()
+            .iter()
+            .map(|d| d.backend.as_str())
+            .collect();
+        assert!(backends.contains("linux-rapl"));
+        assert!(backends.contains("nvidia-nvml"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn auto_falls_back_to_nvidia_nvml_before_synthetic() {
+        let args = Args::try_parse_from([
+            "wattch-powerd",
+            "--powercap-root",
+            "/definitely/missing/powercap",
+            "--perf-event-source-root",
+            "/definitely/missing/pmu",
+        ])
+        .unwrap();
+        let (choice, factory) = select_linux_auto_backend_with_probes(
+            &args,
+            None,
+            None,
+            |_, _| {
+                Err(wattch_powerd::perf_rapl::PerfRaplError::NoPowerPmu(
+                    "/missing".into(),
+                ))
+            },
+            fake_nvidia_backend,
+        )
+        .unwrap();
+        assert_eq!(choice, BackendChoice::NvidiaNvml);
+        assert!(factory()
+            .descriptors()
+            .iter()
+            .all(|d| d.backend == "nvidia-nvml"));
+    }
+
+    #[test]
+    fn auto_with_nvidia_on_fails_when_nvidia_unavailable() {
+        let args = Args::try_parse_from([
+            "wattch-powerd",
+            "--powercap-root",
+            "/definitely/missing/powercap",
+            "--perf-event-source-root",
+            "/definitely/missing/pmu",
+            "--nvidia",
+            "on",
+        ])
+        .unwrap();
+        let res = select_linux_auto_backend_with_probes(
+            &args,
+            None,
+            None,
+            |_, _| {
+                Err(wattch_powerd::perf_rapl::PerfRaplError::NoPowerPmu(
+                    "/missing".into(),
+                ))
+            },
+            |_| Err(NvmlError::Unavailable("missing driver".to_string())),
+        );
+        assert!(res.is_err());
+    }
+
+    #[test]
+    fn synthetic_keeps_auto_nvidia_disabled_to_stay_deterministic() {
+        let attached =
+            resolve_nvidia_attachment_with(NvidiaChoice::Auto, "n", false, fake_nvidia_backend)
+                .unwrap();
+        assert!(attached.is_none());
     }
 
     #[cfg(not(target_os = "linux"))]

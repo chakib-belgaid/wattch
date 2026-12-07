@@ -2,7 +2,7 @@
   "name": "wattch-energy-tests",
   "displayName": "Wattch Energy & Impact",
   "description": "Measure counterfactual whole-package energy impact (wattch-impact) and run energy tests through a Wattch daemon.",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "publisher": "wattch",
   "license": "(MIT OR Apache-2.0)",
   "repository": {

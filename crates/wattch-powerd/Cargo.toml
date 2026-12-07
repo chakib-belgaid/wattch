@@ -6,7 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-description = "Privileged energy acquisition daemon for Linux RAPL and Apple powermetrics"
+description = "Privileged energy acquisition daemon for Linux RAPL, NVIDIA NVML, and Apple powermetrics"
 
 [[bin]]
 name = "wattch-powerd"
@@ -31,4 +31,6 @@ wattch-protocol.workspace = true
 [target.'cfg(target_os = "linux")'.dependencies]
 # Safe perf_event_open boundary; pinned because the crate declares no MSRV.
 perf-event2 = "=0.7.4"
+# Runtime dlopen of libnvidia-ml.so.1 via libloading; no compile-time CUDA/NVML dependency.
+nvml-wrapper = "=0.10.0"
 libc = "0.2"

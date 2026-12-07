@@ -1728,3 +1728,52 @@ def test_transient_cgroup_falls_back_to_delegated_current_cgroup(tmp_path, monke
     cg = runner_mod._try_create_transient_cgroup("deleg-run")
     assert cg is not None
     assert cg.parent == delegated_dir
+
+
+def test_source_map_skips_nvidia_instant_gpu_power_on_cumulative_cpu_host():
+    from pywattch._messages import SourceDescriptor
+    from pywattch.impact.runner import SourceMap
+
+    cpu = SourceDescriptor(
+        local_source_id=1,
+        source_uid="linux-rapl://rig/powercap/intel-rapl/0/energy",
+        node_id="rig",
+        backend="linux-rapl",
+        kind="CPU_PACKAGE_ENERGY",
+        unit="MICROJOULE",
+        temporality="CUMULATIVE",
+        evidence_class="RAW_HARDWARE_COUNTER",
+        source_path="powercap/intel-rapl/0/energy",
+        clock_domain="monotonic",
+        sampling_mode="POLLED",
+    )
+    gpu_energy = SourceDescriptor(
+        local_source_id=2,
+        source_uid="nvidia-nvml://rig/gpu/0/energy",
+        node_id="rig",
+        backend="nvidia-nvml",
+        kind="GPU_ENERGY",
+        unit="MILLIJOULE",
+        temporality="CUMULATIVE",
+        evidence_class="RAW_SENSOR_READING",
+        source_path="gpu/0/energy",
+        clock_domain="monotonic",
+        sampling_mode="POLLED",
+    )
+    gpu_power = SourceDescriptor(
+        local_source_id=3,
+        source_uid="nvidia-nvml://rig/gpu/0/power",
+        node_id="rig",
+        backend="nvidia-nvml",
+        kind="GPU_POWER",
+        unit="MILLIWATT",
+        temporality="INSTANT",
+        evidence_class="RAW_SENSOR_READING",
+        source_path="gpu/0/power",
+        clock_domain="monotonic",
+        sampling_mode="POLLED",
+    )
+    smap = SourceMap.from_sources([cpu, gpu_energy, gpu_power])
+    assert not smap.is_interval_power
+    assert smap.gpu_power is None
+    assert smap.required_static_source_ids() == [1]
