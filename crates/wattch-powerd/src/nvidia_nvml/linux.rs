@@ -4,13 +4,14 @@
 //! loading of `libnvidia-ml.so.1`.
 
 use super::{
-    GpuDeviceInfo, GpuMemoryInfo, GpuUtilization, NvmlDeviceHandle, NvmlError, NvmlProvider,
-    NvmlReadError,
+    GpuDeviceInfo, GpuMemoryInfo, GpuReadRequest, GpuReadResults, GpuUtilization, NvmlDeviceHandle,
+    NvmlError, NvmlProvider, NvmlReadError,
 };
 use nvml_wrapper::enum_wrappers::device::{Clock, TemperatureSensor};
 use nvml_wrapper::error::NvmlError as RawNvmlError;
 use nvml_wrapper::Nvml;
 use std::sync::Arc;
+use std::time::Instant;
 
 pub struct LinuxNvmlProvider;
 
@@ -130,5 +131,85 @@ impl NvmlDeviceHandle for LinuxNvmlDevice {
             used_bytes: info.used,
             total_bytes: info.total,
         })
+    }
+
+    fn read_selected(&mut self, req: GpuReadRequest) -> GpuReadResults {
+        let mut out = GpuReadResults::default();
+        if !req.any() {
+            return out;
+        }
+        let dev = match self.nvml.device_by_index(self.info.index) {
+            Ok(dev) => dev,
+            Err(err) => {
+                let mapped = map_read_err(err);
+                let now = Instant::now();
+                if req.energy {
+                    out.energy = Some((Err(mapped.clone()), now));
+                }
+                if req.power {
+                    out.power = Some((Err(mapped.clone()), now));
+                }
+                if req.sm_clock {
+                    out.sm_clock = Some((Err(mapped.clone()), now));
+                }
+                if req.mem_clock {
+                    out.mem_clock = Some((Err(mapped.clone()), now));
+                }
+                if req.temperature {
+                    out.temperature = Some((Err(mapped.clone()), now));
+                }
+                if req.utilization {
+                    out.utilization = Some((Err(mapped.clone()), now));
+                }
+                if req.memory {
+                    out.memory = Some((Err(mapped), now));
+                }
+                return out;
+            }
+        };
+
+        if req.energy {
+            let res = dev.total_energy_consumption().map_err(map_read_err);
+            out.energy = Some((res, Instant::now()));
+        }
+        if req.power {
+            let res = dev.power_usage().map_err(map_read_err);
+            out.power = Some((res, Instant::now()));
+        }
+        if req.sm_clock {
+            let res = dev.clock_info(Clock::SM).map_err(map_read_err);
+            out.sm_clock = Some((res, Instant::now()));
+        }
+        if req.mem_clock {
+            let res = dev.clock_info(Clock::Memory).map_err(map_read_err);
+            out.mem_clock = Some((res, Instant::now()));
+        }
+        if req.temperature {
+            let res = dev
+                .temperature(TemperatureSensor::Gpu)
+                .map_err(map_read_err);
+            out.temperature = Some((res, Instant::now()));
+        }
+        if req.utilization {
+            let res = dev
+                .utilization_rates()
+                .map_err(map_read_err)
+                .map(|rates| GpuUtilization {
+                    gpu_percent: rates.gpu,
+                    memory_percent: rates.memory,
+                });
+            out.utilization = Some((res, Instant::now()));
+        }
+        if req.memory {
+            let res = dev
+                .memory_info()
+                .map_err(map_read_err)
+                .map(|info| GpuMemoryInfo {
+                    used_bytes: info.used,
+                    total_bytes: info.total,
+                });
+            out.memory = Some((res, Instant::now()));
+        }
+        out
     }
 }

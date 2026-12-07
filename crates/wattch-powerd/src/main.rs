@@ -161,6 +161,7 @@ fn main() -> Result<()> {
         .init();
 
     let args = Args::parse();
+    validate_cli_combinations(&args)?;
 
     let linux_os_paths = LinuxOsPaths {
         proc_stat: args.proc_stat.clone(),
@@ -226,9 +227,6 @@ fn main() -> Result<()> {
             )
         }
         BackendChoice::NvidiaNvml => {
-            if args.nvidia == NvidiaChoice::Off {
-                anyhow::bail!("--backend nvidia-nvml conflicts with --nvidia off");
-            }
             let probed = NvidiaNvmlBackend::new(&args.node_id).context(
                 "nvidia-nvml backend unavailable; needs Linux with NVIDIA drivers (libnvidia-ml.so.1) and a readable GPU power/energy source",
             )?;
@@ -257,18 +255,12 @@ fn main() -> Result<()> {
             )
         }
         BackendChoice::Synthetic => {
-            // Keep `--backend synthetic` deterministic under `--nvidia auto`;
-            // attach real GPU readings only when explicitly requested with `--nvidia on`.
-            let nvidia = resolve_nvidia_attachment(args.nvidia, &args.node_id, false)?;
+            // Synthetic stays purely deterministic (`--nvidia on` is rejected in
+            // `validate_cli_combinations` so fake and real `gpu/0/power` never collide).
             let probed = SyntheticBackend::new(&args.node_id, args.seed);
             (
                 BackendChoice::Synthetic,
-                make_backend_factory(
-                    probed,
-                    nvidia,
-                    os_telemetry.clone(),
-                    cgroup_telemetry.clone(),
-                )?,
+                make_backend_factory(probed, None, os_telemetry.clone(), cgroup_telemetry.clone())?,
             )
         }
     };
@@ -332,6 +324,18 @@ fn main() -> Result<()> {
     .context("failed to install signal handler")?;
     let _ = stop_rx.recv();
     handle.shutdown();
+    Ok(())
+}
+
+fn validate_cli_combinations(args: &Args) -> Result<()> {
+    if args.backend == BackendChoice::NvidiaNvml && args.nvidia == NvidiaChoice::Off {
+        anyhow::bail!("--backend nvidia-nvml conflicts with --nvidia off");
+    }
+    if args.backend == BackendChoice::Synthetic && args.nvidia == NvidiaChoice::On {
+        anyhow::bail!(
+            "--backend synthetic conflicts with --nvidia on; synthetic already exposes a fake gpu/0/power source"
+        );
+    }
     Ok(())
 }
 
@@ -782,6 +786,28 @@ mod tests {
             resolve_nvidia_attachment_with(NvidiaChoice::Auto, "n", false, fake_nvidia_backend)
                 .unwrap();
         assert!(attached.is_none());
+    }
+
+    #[test]
+    fn rejects_conflicting_nvidia_cli_combinations() {
+        let nvml_off = Args::try_parse_from([
+            "wattch-powerd",
+            "--backend",
+            "nvidia-nvml",
+            "--nvidia",
+            "off",
+        ])
+        .unwrap();
+        assert!(validate_cli_combinations(&nvml_off).is_err());
+
+        let synthetic_on =
+            Args::try_parse_from(["wattch-powerd", "--backend", "synthetic", "--nvidia", "on"])
+                .unwrap();
+        assert!(validate_cli_combinations(&synthetic_on).is_err());
+
+        let synthetic_auto =
+            Args::try_parse_from(["wattch-powerd", "--backend", "synthetic"]).unwrap();
+        assert!(validate_cli_combinations(&synthetic_auto).is_ok());
     }
 
     #[cfg(not(target_os = "linux"))]

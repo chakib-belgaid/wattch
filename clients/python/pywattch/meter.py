@@ -149,7 +149,15 @@ def _select_top_level_cumulative_domains(
         roots = [d for d in roots if d.kind != "PLATFORM_ENERGY"]
 
     kinds = {d.kind for d in roots}
-    has_cpu_or_platform = bool(kinds & {"CPU_PACKAGE_ENERGY", "PLATFORM_ENERGY"})
+    has_cpu_or_platform = bool(
+        kinds
+        & {
+            "CPU_PACKAGE_ENERGY",
+            "PLATFORM_ENERGY",
+            "CPU_CORE_ENERGY",
+            "DRAM_ENERGY",
+        }
+    )
     if has_cpu_or_platform and "GPU_ENERGY" in kinds and not _has_declared_disjoint_group(roots):
         roots = [d for d in roots if d.kind != "GPU_ENERGY"]
 
@@ -654,7 +662,7 @@ def measure_energy(
 
 
 def domains_of(sources: Iterable[SourceDescriptor]) -> list[str]:
-    """Energy domains (cumulative joule/microjoule sources) of a daemon."""
+    """Energy domains (cumulative energy sources) of a daemon."""
     return [
         s.source_path
         for s in sources

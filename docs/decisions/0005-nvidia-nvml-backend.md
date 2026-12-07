@@ -65,8 +65,8 @@ compile or link time.
     monotonic clock.
   - In Linux `--backend auto`, fallback order is `linux-rapl` -> `linux-perf-rapl`
     -> `nvidia-nvml` (when `--nvidia != off`) -> `synthetic`. Real NVIDIA GPUs
-    are never silently mixed with `synthetic` under `--nvidia auto`; explicit
-    `--backend synthetic` stays deterministic unless `--nvidia on` is passed.
+    are never mixed with `synthetic`: `--backend synthetic` keeps `--nvidia auto`
+    disabled and rejects `--nvidia on` (preventing `gpu/0/power` path collision).
 - **Preserve research measurement boundaries in `pywattch`**:
   - Add `MILLIJOULE` (`1e-3` J) to `pywattch.meter._ENERGY_UNIT_TO_JOULES`.
   - When `CPU_PACKAGE_ENERGY` (or `PLATFORM_ENERGY`) and `GPU_ENERGY` coexist in

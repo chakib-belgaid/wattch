@@ -74,10 +74,10 @@ gate below passes. When a real Linux CPU meter (`linux-rapl` or
 `linux-perf-rapl`) is active, `--nvidia auto` (default) also composes
 `nvidia-nvml` on the same daemon clock when NVIDIA drivers and a readable GPU
 power/energy source are present; `--nvidia on` requires it and fails startup if
-unavailable; `--nvidia off` disables NVIDIA probing entirely. Explicit
-`--backend synthetic` keeps `--nvidia auto` disabled so synthetic runs stay
-deterministic even on GPU hosts (pass `--nvidia on` to attach a real GPU).
-`--backend nvidia-nvml --nvidia off` is rejected as a conflicting flag pair.
+unavailable; `--nvidia off` disables NVIDIA probing entirely. Explicit `--backend synthetic` keeps `--nvidia auto` disabled so synthetic runs
+stay deterministic even on GPU hosts, and rejects `--nvidia on` because
+`synthetic` already exposes a fake `gpu/0/power` source.
+`--backend nvidia-nvml --nvidia off` is also rejected as a conflicting flag pair.
 Auto first verifies that every powercap counter is readable and representable;
 world-readable metadata alone does not make it usable. Every perf counter
 must open successfully; a partial permission failure rejects the whole perf

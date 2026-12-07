@@ -63,6 +63,40 @@ pub struct GpuMemoryInfo {
     pub total_bytes: u64,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GpuReadRequest {
+    pub energy: bool,
+    pub power: bool,
+    pub sm_clock: bool,
+    pub mem_clock: bool,
+    pub temperature: bool,
+    pub utilization: bool,
+    pub memory: bool,
+}
+
+impl GpuReadRequest {
+    pub fn any(self) -> bool {
+        self.energy
+            || self.power
+            || self.sm_clock
+            || self.mem_clock
+            || self.temperature
+            || self.utilization
+            || self.memory
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct GpuReadResults {
+    pub energy: Option<(Result<u64, NvmlReadError>, Instant)>,
+    pub power: Option<(Result<u32, NvmlReadError>, Instant)>,
+    pub sm_clock: Option<(Result<u32, NvmlReadError>, Instant)>,
+    pub mem_clock: Option<(Result<u32, NvmlReadError>, Instant)>,
+    pub temperature: Option<(Result<u32, NvmlReadError>, Instant)>,
+    pub utilization: Option<(Result<GpuUtilization, NvmlReadError>, Instant)>,
+    pub memory: Option<(Result<GpuMemoryInfo, NvmlReadError>, Instant)>,
+}
+
 /// Raw per-GPU NVML reader. Tests supply scripted handles.
 pub trait NvmlDeviceHandle: Send {
     fn info(&self) -> &GpuDeviceInfo;
@@ -73,6 +107,41 @@ pub trait NvmlDeviceHandle: Send {
     fn temperature_c(&mut self) -> Result<u32, NvmlReadError>;
     fn utilization_rates(&mut self) -> Result<GpuUtilization, NvmlReadError>;
     fn memory_info(&mut self) -> Result<GpuMemoryInfo, NvmlReadError>;
+
+    /// Read all requested metrics for one tick. Linux overrides this to look up
+    /// the NVML device handle once per GPU per tick instead of once per metric.
+    fn read_selected(&mut self, req: GpuReadRequest) -> GpuReadResults {
+        let mut out = GpuReadResults::default();
+        if req.energy {
+            let res = self.total_energy_mj();
+            out.energy = Some((res, Instant::now()));
+        }
+        if req.power {
+            let res = self.power_usage_mw();
+            out.power = Some((res, Instant::now()));
+        }
+        if req.sm_clock {
+            let res = self.sm_clock_mhz();
+            out.sm_clock = Some((res, Instant::now()));
+        }
+        if req.mem_clock {
+            let res = self.mem_clock_mhz();
+            out.mem_clock = Some((res, Instant::now()));
+        }
+        if req.temperature {
+            let res = self.temperature_c();
+            out.temperature = Some((res, Instant::now()));
+        }
+        if req.utilization {
+            let res = self.utilization_rates();
+            out.utilization = Some((res, Instant::now()));
+        }
+        if req.memory {
+            let res = self.memory_info();
+            out.memory = Some((res, Instant::now()));
+        }
+        out
+    }
 }
 
 /// NVML discovery boundary.
@@ -377,25 +446,47 @@ impl NvidiaNvmlBackend {
         for gpu in devices.iter_mut() {
             let gpu_index = gpu.handle.info().index;
 
-            if let Some(id) = is_wanted(gpu.channels.energy) {
-                match gpu.handle.total_energy_mj() {
-                    Ok(mj) => {
-                        let acquired_at = Instant::now();
-                        match i64::try_from(mj) {
-                            Ok(val) => {
-                                readings.push(AcquiredReading::new(
-                                    id,
-                                    RawValue::I64(val),
-                                    acquired_at,
-                                ));
-                            }
-                            Err(_) => warn!(
-                                gpu_index,
-                                value = mj,
-                                "NVML energy counter exceeds i64::MAX; skipping reading"
-                            ),
+            let want_energy = is_wanted(gpu.channels.energy);
+            let want_power = is_wanted(gpu.channels.power);
+            let want_sm_clock = is_wanted(gpu.channels.sm_clock);
+            let want_mem_clock = is_wanted(gpu.channels.mem_clock);
+            let want_temp = is_wanted(gpu.channels.temperature);
+            let want_util_gpu = is_wanted(gpu.channels.util_gpu);
+            let want_util_mem = is_wanted(gpu.channels.util_mem);
+            let want_mem_used = is_wanted(gpu.channels.mem_used);
+            let want_mem_total = is_wanted(gpu.channels.mem_total);
+
+            let req = GpuReadRequest {
+                energy: want_energy.is_some(),
+                power: want_power.is_some(),
+                sm_clock: want_sm_clock.is_some(),
+                mem_clock: want_mem_clock.is_some(),
+                temperature: want_temp.is_some(),
+                utilization: want_util_gpu.is_some() || want_util_mem.is_some(),
+                memory: want_mem_used.is_some() || want_mem_total.is_some(),
+            };
+            if !req.any() {
+                continue;
+            }
+
+            let tick = gpu.handle.read_selected(req);
+
+            if let (Some(id), Some((res, acquired_at))) = (want_energy, tick.energy) {
+                match res {
+                    Ok(mj) => match i64::try_from(mj) {
+                        Ok(val) => {
+                            readings.push(AcquiredReading::new(
+                                id,
+                                RawValue::I64(val),
+                                acquired_at,
+                            ));
                         }
-                    }
+                        Err(_) => warn!(
+                            gpu_index,
+                            value = mj,
+                            "NVML energy counter exceeds i64::MAX; skipping reading"
+                        ),
+                    },
                     Err(err) => warn!(
                         gpu_index,
                         error = ?err,
@@ -404,10 +495,9 @@ impl NvidiaNvmlBackend {
                 }
             }
 
-            if let Some(id) = is_wanted(gpu.channels.power) {
-                match gpu.handle.power_usage_mw() {
+            if let (Some(id), Some((res, acquired_at))) = (want_power, tick.power) {
+                match res {
                     Ok(mw) => {
-                        let acquired_at = Instant::now();
                         readings.push(AcquiredReading::new(
                             id,
                             RawValue::I64(i64::from(mw)),
@@ -422,10 +512,9 @@ impl NvidiaNvmlBackend {
                 }
             }
 
-            if let Some(id) = is_wanted(gpu.channels.sm_clock) {
-                match gpu.handle.sm_clock_mhz() {
+            if let (Some(id), Some((res, acquired_at))) = (want_sm_clock, tick.sm_clock) {
+                match res {
                     Ok(mhz) => {
-                        let acquired_at = Instant::now();
                         if let Some(hz) = i64::from(mhz).checked_mul(MHZ_TO_HZ) {
                             readings.push(AcquiredReading::new(id, RawValue::I64(hz), acquired_at));
                         }
@@ -438,10 +527,9 @@ impl NvidiaNvmlBackend {
                 }
             }
 
-            if let Some(id) = is_wanted(gpu.channels.mem_clock) {
-                match gpu.handle.mem_clock_mhz() {
+            if let (Some(id), Some((res, acquired_at))) = (want_mem_clock, tick.mem_clock) {
+                match res {
                     Ok(mhz) => {
-                        let acquired_at = Instant::now();
                         if let Some(hz) = i64::from(mhz).checked_mul(MHZ_TO_HZ) {
                             readings.push(AcquiredReading::new(id, RawValue::I64(hz), acquired_at));
                         }
@@ -454,10 +542,9 @@ impl NvidiaNvmlBackend {
                 }
             }
 
-            if let Some(id) = is_wanted(gpu.channels.temperature) {
-                match gpu.handle.temperature_c() {
+            if let (Some(id), Some((res, acquired_at))) = (want_temp, tick.temperature) {
+                match res {
                     Ok(temp_c) => {
-                        let acquired_at = Instant::now();
                         readings.push(AcquiredReading::new(
                             id,
                             RawValue::I64(i64::from(temp_c)),
@@ -472,12 +559,9 @@ impl NvidiaNvmlBackend {
                 }
             }
 
-            let want_util_gpu = is_wanted(gpu.channels.util_gpu);
-            let want_util_mem = is_wanted(gpu.channels.util_mem);
-            if want_util_gpu.is_some() || want_util_mem.is_some() {
-                match gpu.handle.utilization_rates() {
+            if let Some((res, acquired_at)) = tick.utilization {
+                match res {
                     Ok(util) => {
-                        let acquired_at = Instant::now();
                         if let Some(id) = want_util_gpu {
                             readings.push(AcquiredReading::new(
                                 id,
@@ -501,12 +585,9 @@ impl NvidiaNvmlBackend {
                 }
             }
 
-            let want_mem_used = is_wanted(gpu.channels.mem_used);
-            let want_mem_total = is_wanted(gpu.channels.mem_total);
-            if want_mem_used.is_some() || want_mem_total.is_some() {
-                match gpu.handle.memory_info() {
+            if let Some((res, acquired_at)) = tick.memory {
+                match res {
                     Ok(mem) => {
-                        let acquired_at = Instant::now();
                         if let Some(id) = want_mem_used {
                             if let Ok(val) = i64::try_from(mem.used_bytes) {
                                 readings.push(AcquiredReading::new(
@@ -926,6 +1007,68 @@ mod tests {
             .descriptors()
             .iter()
             .any(|d| d.source_uid == "nvidia-nvml://rig-0/gpu/1/power"));
+    }
+
+    #[test]
+    fn read_selected_batches_one_lookup_per_selected_gpu_and_skips_unselected_gpus() {
+        struct CountingBatchGpu {
+            inner: FakeGpu,
+            batch_calls: Arc<AtomicUsize>,
+        }
+        impl NvmlDeviceHandle for CountingBatchGpu {
+            fn info(&self) -> &GpuDeviceInfo {
+                self.inner.info()
+            }
+            fn total_energy_mj(&mut self) -> Result<u64, NvmlReadError> {
+                self.inner.total_energy_mj()
+            }
+            fn power_usage_mw(&mut self) -> Result<u32, NvmlReadError> {
+                self.inner.power_usage_mw()
+            }
+            fn sm_clock_mhz(&mut self) -> Result<u32, NvmlReadError> {
+                self.inner.sm_clock_mhz()
+            }
+            fn mem_clock_mhz(&mut self) -> Result<u32, NvmlReadError> {
+                self.inner.mem_clock_mhz()
+            }
+            fn temperature_c(&mut self) -> Result<u32, NvmlReadError> {
+                self.inner.temperature_c()
+            }
+            fn utilization_rates(&mut self) -> Result<GpuUtilization, NvmlReadError> {
+                self.inner.utilization_rates()
+            }
+            fn memory_info(&mut self) -> Result<GpuMemoryInfo, NvmlReadError> {
+                self.inner.memory_info()
+            }
+            fn read_selected(&mut self, req: GpuReadRequest) -> GpuReadResults {
+                self.batch_calls.fetch_add(1, Ordering::SeqCst);
+                self.inner.read_selected(req)
+            }
+        }
+
+        let gpu0_calls = Arc::new(AtomicUsize::new(0));
+        let gpu1_calls = Arc::new(AtomicUsize::new(0));
+        let mut provider = FakeProvider(vec![
+            Box::new(CountingBatchGpu {
+                inner: FakeGpu::rtx_4070(0),
+                batch_calls: Arc::clone(&gpu0_calls),
+            }),
+            Box::new(CountingBatchGpu {
+                inner: FakeGpu::rtx_4070(1),
+                batch_calls: Arc::clone(&gpu1_calls),
+            }),
+        ]);
+        let mut backend = NvidiaNvmlBackend::with_provider("rig-0", &mut provider).unwrap();
+        let gpu0_ids: BTreeSet<u32> = backend
+            .descriptors()
+            .iter()
+            .filter(|d| d.source_path.starts_with("gpu/0/"))
+            .map(|d| d.local_source_id)
+            .collect();
+        let readings = backend.sample_selected_acquired(&gpu0_ids);
+        assert_eq!(readings.len(), 9);
+        assert_eq!(gpu0_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(gpu1_calls.load(Ordering::SeqCst), 0);
     }
 
     #[cfg(not(target_os = "linux"))]

@@ -313,6 +313,18 @@ def test_top_level_selection_keeps_gpu_energy_separate_unless_disjoint_declared(
         "powercap/intel-rapl/0/energy",
     )
 
+    # Custom capture with only CPU_CORE_ENERGY + GPU_ENERGY also keeps GPU separate.
+    core = desc(
+        "linux-rapl://n/powercap/intel-rapl/0/0/energy",
+        "powercap/intel-rapl/0/0/energy",
+        "CPU_CORE_ENERGY",
+        "MICROJOULE",
+        "linux-rapl",
+    )
+    assert _select_top_level_cumulative_domains([core, gpu]) == (
+        "powercap/intel-rapl/0/0/energy",
+    )
+
     # Explicit disjoint group + unique member labels allows summing both.
     cpu_disjoint = desc(
         cpu.source_uid,
