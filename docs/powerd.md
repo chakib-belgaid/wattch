@@ -51,17 +51,35 @@ apple-powermetrics
              intentionally ignores combined_power and never integrates or
              aggregates the domains. Running powermetrics requires root.
 
+nvidia-nvml  Linux NVIDIA Management Library (libnvidia-ml.so.1, dynamically
+             loaded at runtime via libloading). Exposes per-GPU cumulative
+             energy in raw millijoules (GPU_ENERGY / MILLIJOULE, Volta+),
+             board power in raw milliwatts (GPU_POWER / MILLIWATT), and GPU
+             context gauges (SM/memory clocks in Hz from native MHz, die
+             temperature in Celsius, GPU/memory utilization in percent, VRAM
+             used/total in bytes). All channels carry RAW_SENSOR_READING.
+             Composable alongside CPU RAPL via `--nvidia auto|on|off` or
+             selectable standalone via `--backend nvidia-nvml` (ADR 0005).
+
 synthetic    Deterministic laptop-like topology (package/core/dram counters
              plus a GPU instant-power source). No privilege needed; used for
              local development, CI, and client testing.
 ```
 
-Backend selection is `--backend auto|linux-perf-rapl|linux-rapl|apple-powermetrics|synthetic`.
+Backend selection is `--backend auto|linux-perf-rapl|linux-rapl|nvidia-nvml|apple-powermetrics|synthetic`.
 `auto` chooses `apple-powermetrics` on macOS. On Linux it currently tries
-`linux-rapl`, then `linux-perf-rapl`, then `synthetic`. Powercap remains first
-until the physical-host dual-capture gate below passes. Auto first verifies
-that every powercap counter is readable and representable; world-readable
-metadata alone does not make it usable. Every perf counter
+`linux-rapl`, then `linux-perf-rapl`, then `nvidia-nvml` (unless `--nvidia off`),
+then `synthetic`. Powercap remains first until the physical-host dual-capture
+gate below passes. When a real Linux CPU meter (`linux-rapl` or
+`linux-perf-rapl`) is active, `--nvidia auto` (default) also composes
+`nvidia-nvml` on the same daemon clock when NVIDIA drivers and a readable GPU
+power/energy source are present; `--nvidia on` requires it and fails startup if
+unavailable; `--nvidia off` disables NVIDIA probing entirely. Explicit `--backend synthetic` keeps `--nvidia auto` disabled so synthetic runs
+stay deterministic even on GPU hosts, and rejects `--nvidia on` because
+`synthetic` already exposes a fake `gpu/0/power` source.
+`--backend nvidia-nvml --nvidia off` is also rejected as a conflicting flag pair.
+Auto first verifies that every powercap counter is readable and representable;
+world-readable metadata alone does not make it usable. Every perf counter
 must open successfully; a partial permission failure rejects the whole perf
 backend, and auto continues to its next candidate. The selected backend is
 printed at startup. An explicitly selected unavailable backend fails clearly.
@@ -150,6 +168,10 @@ beside RAPL does not make it part of the energy sum.
 - RAPL package supports a CPU-package energy claim.
 - RAPL PSys is described as `PLATFORM_ENERGY`; when the platform exposes it,
   that source supports a platform-domain claim.
+- NVIDIA NVML `gpu/<idx>/energy` (`GPU_ENERGY`, `MILLIJOULE`, `CUMULATIVE`)
+  supports a GPU board-energy claim (Volta+); `gpu/<idx>/power` (`GPU_POWER`,
+  `MILLIWATT`, `INSTANT`) is a driver/board-windowed sensor reading and must
+  not be summed with `gpu/<idx>/energy` or treated as an unsmoothed ADC sample.
 - Apple CPU/GPU/ANE sources support measured compute-domain claims and remain
   tool-derived estimates.
 - Package/core/DRAM parent and child counters are never summed.
@@ -157,12 +179,13 @@ beside RAPL does not make it part of the energy sum.
   physical domain. They are separate measurement boundaries and are never
   summed or substituted for one another. Linux RAPL paths have the stable form
   `powercap/<driver-namespace>/<zone-id-segments>/energy`.
-- CPU/GPU/ANE values are summed offline only when descriptor evidence and an
-  explicit preregistered declaration establish disjoint domains. Top-level
-  placement alone is insufficient. Specifically, all selected descriptors
-  must share `wattch.disjoint_group` and carry unique
-  `wattch.disjoint_member` values. Current `powermetrics` descriptors do not
-  assert those labels, so the default is separate outcomes.
+- CPU/GPU/ANE values (including composed `linux-rapl` + `nvidia-nvml`) are
+  summed offline only when descriptor evidence and an explicit preregistered
+  declaration establish disjoint domains. Top-level placement alone is
+  insufficient. Specifically, all selected descriptors must share
+  `wattch.disjoint_group` and carry unique `wattch.disjoint_member` values.
+  Current `powermetrics` and `nvidia-nvml` descriptors do not assert those
+  labels, so the default is separate per-domain outcomes.
 - No current backend supports the phrase "whole-machine electrical energy."
 
 See [Daemon-Based System Energy Impact Study](energy-impact-study.md) for the
@@ -361,6 +384,51 @@ permission failure, counter-open all-or-nothing behavior, capture continuity
 across connections, and raw backwards-count handling. Remove the test binary's
 capability afterwards with `sudo setcap -r target/debug/wattch-powerd` and stop
 the test daemons. Group reads and sampler CPU affinity remain future work.
+
+### Live verification checklist (NVIDIA NVML)
+
+This manual gate requires a physical Linux host with an NVIDIA GPU (e.g.,
+RTX 4070) and the proprietary or open-kernel NVIDIA driver providing
+`libnvidia-ml.so.1`. It has **not** been executed from the macOS development
+host.
+
+1. **Standalone discovery and capture** (no root needed if `/dev/nvidia*` is
+   readable by the test user):
+
+   ```bash
+   target/debug/wattch-powerd --backend nvidia-nvml --os-telemetry off --socket /tmp/nvml.sock
+   target/debug/wattch sources --socket /tmp/nvml.sock --json
+   target/debug/wattch capture --socket /tmp/nvml.sock --duration-ms 10000 --interval-ms 20 --out runs/nvml-idle --run-id nvml-idle
+   ```
+
+   Verify `gpu/0/energy` (`GPU_ENERGY` / `MILLIJOULE` / `CUMULATIVE`),
+   `gpu/0/power` (`GPU_POWER` / `MILLIWATT` / `INSTANT`), SM/memory clocks,
+   temperature, utilization, and VRAM used/total appear with valid `gpu_uuid`,
+   `gpu_name`, `pci_bus_id`, and `driver_version` labels.
+
+2. **Composed CPU + GPU capture on one clock**:
+
+   ```bash
+   sudo target/debug/wattch-powerd --backend linux-rapl --nvidia on --socket /tmp/cpu-gpu.sock --allow-uid "$(id -u)"
+   sudo chgrp "$(id -gn)" /tmp/cpu-gpu.sock
+   target/debug/wattch sources --socket /tmp/cpu-gpu.sock
+   ```
+
+   Verify both `linux-rapl` and `nvidia-nvml` sources appear with unique
+   `local_source_id`s and a single `clock_instance_id`.
+
+3. **Empirical cadence & energy-vs-power consistency** (required before
+   inference studies):
+   - Capture 30 s idle and 30 s steady GPU compute (e.g., matrix multiply or
+     inference loop) at `--interval-ms 10`, `50`, and `100`.
+   - Measure the empirical step spacing between non-zero increments of
+     `gpu/0/energy` (effective update cadence in ms).
+   - Compare cumulative `(last - first) * 1e-3` J from `gpu/0/energy` against
+     trapezoidal integration of `gpu/0/power` (`mW -> W`) over the same window
+     and record the relative divergence and daemon CPU overhead in
+     [ADR 0005](decisions/0005-nvidia-nvml-backend.md).
+   - Verify CPU-only host compatibility: confirm the same Linux binary starts
+     cleanly with `--backend auto` when `libnvidia-ml.so.1` is absent.
 
 ## systemd
 

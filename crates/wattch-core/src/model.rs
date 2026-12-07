@@ -38,6 +38,7 @@ pub enum Unit {
     Joule,
     Watt,
     Milliwatt,
+    Millijoule,
     Microjoule,
     /// Exact fixed-point joules: value × 2^-32 J (Linux perf RAPL count).
     #[serde(rename = "JOULE_2_NEG_32")]
@@ -72,6 +73,8 @@ pub enum SourceKind {
     DramEnergy,
     CpuPower,
     GpuPower,
+    /// Cumulative GPU energy domain, such as NVIDIA NVML total energy consumption.
+    GpuEnergy,
     AnePower,
     WallPower,
     CStateResidency,
@@ -197,4 +200,29 @@ pub struct RunManifest {
     pub sources: Vec<SourceDescriptor>,
     #[serde(default)]
     pub labels: BTreeMap<String, String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gpu_energy_and_millijoule_wire_names_round_trip() {
+        assert_eq!(
+            serde_json::to_string(&Unit::Millijoule).unwrap(),
+            "\"MILLIJOULE\""
+        );
+        assert_eq!(
+            serde_json::from_str::<Unit>("\"MILLIJOULE\"").unwrap(),
+            Unit::Millijoule
+        );
+        assert_eq!(
+            serde_json::to_string(&SourceKind::GpuEnergy).unwrap(),
+            "\"GPU_ENERGY\""
+        );
+        assert_eq!(
+            serde_json::from_str::<SourceKind>("\"GPU_ENERGY\"").unwrap(),
+            SourceKind::GpuEnergy
+        );
+    }
 }

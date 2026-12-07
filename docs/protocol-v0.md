@@ -321,6 +321,7 @@ labels
 | Wire name | Meaning |
 |---|---|
 | `JOULE` | joules |
+| `MILLIJOULE` | millijoules (NVIDIA NVML `total_energy_consumption`) |
 | `MICROJOULE` | microjoules (powercap `energy_uj`) |
 | `JOULE_2_NEG_32` | value × 2^-32 joules, exact (Linux perf power PMU count) |
 | `WATT`, `MILLIWATT` | power |
@@ -347,6 +348,7 @@ cpu/package/0/energy
 cpu/package/0/core/0/energy
 cpu/package/0/core/1/energy
 cpu/package/0/dram/energy
+gpu/0/energy
 gpu/0/power
 cpu/package/0/cstate/c10_residency
 scheduler/wakeups

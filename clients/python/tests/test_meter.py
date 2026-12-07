@@ -264,3 +264,147 @@ def test_milestone_only_meter_captures_exact_boundaries_and_multi_wraps():
         assert trace[1].total_joules == pytest.approx(0.25)
     finally:
         daemon.close()
+
+
+def test_top_level_selection_keeps_gpu_energy_separate_unless_disjoint_declared():
+    from pywattch._messages import SourceDescriptor
+    from pywattch.meter import _select_top_level_cumulative_domains
+
+    def desc(uid, path, kind, unit, backend, labels=None):
+        return SourceDescriptor(
+            local_source_id=1,
+            source_uid=uid,
+            node_id="n",
+            backend=backend,
+            kind=kind,
+            unit=unit,
+            temporality="CUMULATIVE",
+            evidence_class="RAW_SENSOR_READING",
+            source_path=path,
+            parent_source_uid=None,
+            clock_domain="monotonic",
+            sampling_mode="POLLED",
+            nominal_period_ns=None,
+            max_value=None,
+            resolution=None,
+            labels=labels or {},
+        )
+
+    cpu = desc(
+        "linux-rapl://n/powercap/intel-rapl/0/energy",
+        "powercap/intel-rapl/0/energy",
+        "CPU_PACKAGE_ENERGY",
+        "MICROJOULE",
+        "linux-rapl",
+    )
+    gpu = desc(
+        "nvidia-nvml://n/gpu/0/energy",
+        "gpu/0/energy",
+        "GPU_ENERGY",
+        "MILLIJOULE",
+        "nvidia-nvml",
+    )
+
+    # Standalone NVIDIA GPU exposes GPU_ENERGY as top-level domain.
+    assert _select_top_level_cumulative_domains([gpu]) == ("gpu/0/energy",)
+
+    # Composed CPU + GPU without explicit disjoint labels does not silently sum them.
+    assert _select_top_level_cumulative_domains([cpu, gpu]) == (
+        "powercap/intel-rapl/0/energy",
+    )
+
+    # Custom capture with only CPU_CORE_ENERGY + GPU_ENERGY also keeps GPU separate.
+    core = desc(
+        "linux-rapl://n/powercap/intel-rapl/0/0/energy",
+        "powercap/intel-rapl/0/0/energy",
+        "CPU_CORE_ENERGY",
+        "MICROJOULE",
+        "linux-rapl",
+    )
+    assert _select_top_level_cumulative_domains([core, gpu]) == (
+        "powercap/intel-rapl/0/0/energy",
+    )
+
+    # Explicit disjoint group + unique member labels allows summing both.
+    cpu_disjoint = desc(
+        cpu.source_uid,
+        cpu.source_path,
+        cpu.kind,
+        cpu.unit,
+        cpu.backend,
+        labels={"wattch.disjoint_group": "desktop-0", "wattch.disjoint_member": "cpu0"},
+    )
+    gpu_disjoint = desc(
+        gpu.source_uid,
+        gpu.source_path,
+        gpu.kind,
+        gpu.unit,
+        gpu.backend,
+        labels={"wattch.disjoint_group": "desktop-0", "wattch.disjoint_member": "gpu0"},
+    )
+    assert _select_top_level_cumulative_domains([cpu_disjoint, gpu_disjoint]) == (
+        "powercap/intel-rapl/0/energy",
+        "gpu/0/energy",
+    )
+
+
+def test_millijoule_gpu_energy_converts_to_joules_without_double_counting_power():
+    from conftest import FakeDaemon
+
+    gpu_energy_desc = {
+        "local_source_id": 1,
+        "source_uid": "nvidia-nvml://fake-node/gpu/0/energy",
+        "node_id": "fake-node",
+        "backend": "nvidia-nvml",
+        "kind": "GPU_ENERGY",
+        "unit": "MILLIJOULE",
+        "temporality": "CUMULATIVE",
+        "evidence_class": "RAW_SENSOR_READING",
+        "source_path": "gpu/0/energy",
+        "parent_source_uid": None,
+        "clock_domain": "monotonic",
+        "sampling_mode": "POLLED",
+        "nominal_period_ns": None,
+        "max_value": None,
+        "resolution": None,
+        "labels": {"gpu_index": "0"},
+    }
+    gpu_power_desc = {
+        "local_source_id": 2,
+        "source_uid": "nvidia-nvml://fake-node/gpu/0/power",
+        "node_id": "fake-node",
+        "backend": "nvidia-nvml",
+        "kind": "GPU_POWER",
+        "unit": "MILLIWATT",
+        "temporality": "INSTANT",
+        "evidence_class": "RAW_SENSOR_READING",
+        "source_path": "gpu/0/power",
+        "parent_source_uid": None,
+        "clock_domain": "monotonic",
+        "sampling_mode": "POLLED",
+        "nominal_period_ns": None,
+        "max_value": None,
+        "resolution": None,
+        "labels": {"gpu_index": "0"},
+    }
+    readings = [
+        [(1, {"type": "i64", "value": 10_000}), (2, {"type": "i64", "value": 150_000})],
+        [(1, {"type": "i64", "value": 12_500}), (2, {"type": "i64", "value": 150_000})],
+    ]
+
+    def value_fn(tick: int):
+        return readings[min(tick, len(readings) - 1)]
+
+    daemon = FakeDaemon(descriptors=[gpu_energy_desc, gpu_power_desc], value_fn=value_fn)
+    try:
+        meter = EnergyMeter(socket_path=daemon.socket_path, interval_ms=0)
+        meter.start(tag="infer")
+        time.sleep(0.05)
+        meter.stop()
+        trace = meter.get_trace()
+        assert len(trace) == 1
+        # 2500 mJ = 2.5 J from cumulative GPU_ENERGY; INSTANT power is not summed on top.
+        assert trace[0].energy["gpu/0/energy"] == pytest.approx(2.5)
+        assert trace[0].total_joules == pytest.approx(2.5)
+    finally:
+        daemon.close()
