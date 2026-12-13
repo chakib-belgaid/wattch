@@ -29,8 +29,8 @@ jobs:
       version: ${{ steps.check.outputs.version }}
       prerelease: ${{ steps.check.outputs.prerelease }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - id: check
@@ -90,7 +90,7 @@ jobs:
     env:
       ARCHIVE: wattch-${{ needs.version.outputs.version }}-${{ matrix.target }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -113,7 +113,7 @@ jobs:
           fi
           "$ARCHIVE/bin/wattch" version
           tar -czf "$ARCHIVE.tar.gz" "$ARCHIVE"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: dist-${{ matrix.target }}
           path: ${{ env.ARCHIVE }}.tar.gz
@@ -124,14 +124,14 @@ jobs:
     needs: version
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - run: pip install build twine
       - run: python -m build clients/python --outdir dist
       - run: twine check --strict dist/*
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: dist-python
           path: dist/*
@@ -145,8 +145,8 @@ jobs:
       run:
         working-directory: editors/vscode-energy-tests
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
@@ -157,7 +157,7 @@ jobs:
         run: >
           npx --yes @vscode/vsce@4.1.1 package --no-dependencies
           --out wattch-energy-tests-${{ needs.version.outputs.version }}.vsix
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: dist-vscode
           path: editors/vscode-energy-tests/*.vsix
@@ -168,7 +168,7 @@ jobs:
     needs: version
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       # Packages and builds every crate exactly as crates.io will see it,
@@ -183,7 +183,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: dist-*
           path: dist
@@ -214,7 +214,7 @@ jobs:
       - if: env.CARGO_REGISTRY_TOKEN == ''
         run: echo "::warning::CARGO_REGISTRY_TOKEN is not set; skipping crates.io"
       - if: env.CARGO_REGISTRY_TOKEN != ''
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       - if: env.CARGO_REGISTRY_TOKEN != ''
         uses: dtolnay/rust-toolchain@stable
       # Publishes the seven crates in dependency order and waits for each one
@@ -234,7 +234,7 @@ jobs:
     permissions:
       id-token: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: dist-python
           path: dist
@@ -251,10 +251,12 @@ jobs:
       VSCE_PAT: ${{ secrets.VSCE_PAT }}
       OVSX_PAT: ${{ secrets.OVSX_PAT }}
     steps:
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
-      - uses: actions/download-artifact@v4
+          # This job holds publish tokens: never restore a shared cache here.
+          package-manager-cache: false
+      - uses: actions/download-artifact@v8
         with:
           name: dist-vscode
           path: dist
