@@ -68,7 +68,7 @@ func TestStartCaptureEncodingShapes(t *testing.T) {
 
 func TestHelloRequestAndStopCaptureEncoding(t *testing.T) {
 	hello, _ := encodeHelloRequest("gowattch", Version)
-	if string(hello) != `{"client_name":"gowattch","client_version":"0.5.0","protocol_version":"0.4.0"}` {
+	if string(hello) != `{"client_name":"gowattch","client_version":"0.1.0","protocol_version":"0.4.0"}` {
 		t.Fatalf("hello: %s", hello)
 	}
 	stop, _ := encodeStopCapture("run-1")
