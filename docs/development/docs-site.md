@@ -23,7 +23,8 @@ website/               the Docusaurus app
   sidebars.ts          navigation order
   src/pages/index.tsx  landing page
   src/css/custom.css   theme colours
-.github/workflows/docs.yml   build on PRs, deploy on main
+.github/workflows/docs-test.yml     build check on pull requests
+.github/workflows/docs-deploy.yml   build and deploy on main
 ```
 
 `docs/` is the single source of truth. Code comments, the README and
@@ -97,14 +98,16 @@ The index is built at build time, so it works only on the production build
 
 ## Publishing
 
-`.github/workflows/docs.yml` runs on every pull request and push that touches
-`docs/`, `website/` or the workflow itself:
+Two workflows, kept separate as the
+[Docusaurus deployment guide](https://docusaurus.io/docs/deployment#triggering-deployment-with-github-actions)
+recommends, so pull-request checks never show a skipped deploy job:
 
-- **Pull requests:** `npm ci`, `npm run typecheck`, `npm run build`. Nothing is
-  published.
-- **Push to `main`** (or a manual run from the Actions tab on `main`): the same
-  build, then the official `actions/upload-pages-artifact` and
-  `actions/deploy-pages` actions publish `website/build`.
+- **`docs-test.yml`, pull requests** touching `docs/` or `website/`:
+  `npm ci`, `npm run typecheck`, `npm run build`. Nothing is published.
+- **`docs-deploy.yml`, push to `main`** touching `docs/` or `website/` (or a
+  manual run from the Actions tab): the same build, then the official
+  `actions/upload-pages-artifact` and `actions/deploy-pages` actions publish
+  `website/build`.
 
 One-time repository setting, done by a maintainer: **Settings → Pages → Build
 and deployment → Source: GitHub Actions.** Without it the deploy job fails

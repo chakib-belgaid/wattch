@@ -51,7 +51,8 @@ cd editors/vscode-energy-tests && npm run build && npm test
 CI (`.github/workflows/ci.yml`) runs the Rust, Python and extension suites on
 every push to `main` and every pull request. The Python job builds
 `wattch-testd` first so the integration tests run against a real daemon instead
-of skipping. A separate workflow builds this documentation site.
+of skipping. Two separate workflows check and publish this documentation
+site (see [Documentation site](./docs-site.md#publishing)).
 
 ## Design rules
 
