@@ -107,7 +107,7 @@ const sidebars: SidebarsConfig = {
     {
       type: 'category',
       label: 'Development',
-      items: ['development/contributing', 'development/docs-site'],
+      items: ['development/contributing', 'development/releasing', 'development/docs-site'],
     },
   ],
 };

@@ -38,7 +38,9 @@ npm run watch     # tsc -w while developing
 
 To try it, open the folder in VS Code and press F5. This starts an Extension Development Host with the extension loaded.
 
-`package.json` has no packaging script. The folder ships a `.vscodeignore` for `vsce`, and packaging works: after `npm run build`, `npx @vscode/vsce package` produced `wattch-energy-tests-0.4.0.vsix` when this page was written. vsce warns that the folder has no LICENSE file. Build first: there is no `vscode:prepublish` script, so vsce packages whatever is already in `out/`. Install the `.vsix` with **Extensions: Install from VSIX…**.
+Released versions are on the VS Code Marketplace and Open VSX, and every [GitHub Release](https://github.com/chakib-belgaid/wattch/releases/latest) carries the `.vsix`. Install a `.vsix` with **Extensions: Install from VSIX…** or `code --install-extension <file>.vsix`.
+
+To package it yourself (Node 22+ for `vsce`), run `npx @vscode/vsce package --no-dependencies`. The `vscode:prepublish` script compiles `out/` first; `.vscodeignore` keeps sources and tests out of the package. CI packages the extension on every pull request; see [Releasing](../development/releasing.md).
 
 ## The Energy Tests view
 

@@ -1,0 +1,113 @@
+---
+title: Releasing
+sidebar_label: Releasing
+description: How a tag becomes a GitHub Release, crates on crates.io, a wheel on PyPI and a VS Code extension, and the one-time registry setup.
+---
+
+A release is one git tag, `vX.Y.Z`. Pushing it runs
+[`.github/workflows/release.yml`](https://github.com/chakib-belgaid/wattch/blob/main/.github/workflows/release.yml),
+which ships every deliverable at the same version.
+
+## What the pipeline does
+
+```text
+version check ──┬── binaries (linux x86_64, linux aarch64, macOS arm64)
+                ├── Python sdist + wheel (twine check --strict)
+                ├── VS Code .vsix (npm test, vsce package)
+                └── crates dry run (cargo publish --workspace --dry-run)
+                         │
+                 GitHub Release (all files + SHA256SUMS)
+                         │
+        ┌────────────────┼──────────────────┐
+   crates.io           PyPI        VS Code Marketplace + Open VSX
+```
+
+- The **version check** fails the run unless the tag and every version string
+  agree (list below).
+- Nothing is published until **all** builds pass.
+- The three registry jobs are independent. If one fails or has no
+  credentials, the others still publish.
+- A tag with a `-` (`v0.6.0-rc.1`) is marked as a pre-release on GitHub and
+  is not sent to the VS Code registries, which reject semver pre-releases.
+- **Run workflow** on the Actions page (manual dispatch) builds everything
+  and keeps the files on the run page. It publishes nothing. Use it to test
+  the pipeline.
+
+## Cutting a release
+
+1. Bump the version in these five places (they must be identical):
+
+   ```text
+   Cargo.toml                                [workspace.package] version
+   clients/python/pyproject.toml             [project] version
+   clients/python/pywattch/__init__.py       __version__
+   clients/python/pywattch/client.py         __version__
+   editors/vscode-energy-tests/package.json  "version"
+   ```
+
+   If the minor version changes (0.5 → 0.6), also update the `version = "0.5.0"`
+   requirements on the `wattch-*` path dependencies in `Cargo.toml` and
+   `crates/wattch-mcp/Cargo.toml`, then run `cargo build` so `Cargo.lock`
+   follows.
+
+2. Merge that change to `main`.
+
+3. Tag the merge commit and push the tag:
+
+   ```bash
+   git tag v0.5.0
+   ```
+
+   ```bash
+   git push origin v0.5.0
+   ```
+
+crates.io and PyPI never accept the same version twice. If a publish fails
+after a partial upload, fix forward with a new patch version.
+
+## One-time setup
+
+Each registry needs credentials once. Until they exist, its job logs a
+warning and skips (PyPI fails instead, without affecting the others).
+
+### crates.io
+
+1. On crates.io, sign in with GitHub, then **Account Settings → API Tokens →
+   New Token** with the `publish-new` and `publish-update` scopes.
+2. In the GitHub repository, **Settings → Secrets and variables → Actions →
+   New repository secret**: name `CARGO_REGISTRY_TOKEN`, value the token.
+
+The workflow publishes `wattch-core`, `wattch-protocol`, `wattch-daemon`,
+`wattch-cli`, `wattch-powerd`, `wattch-testd` and `wattch-mcp` in dependency
+order.
+
+### PyPI (trusted publishing, no token)
+
+On pypi.org, **Your account → Publishing → Add a new pending publisher**:
+
+```text
+PyPI project name  pywattch
+Owner              chakib-belgaid
+Repository name    wattch
+Workflow name      release.yml
+Environment name   pypi
+```
+
+The first successful run creates the project.
+
+### VS Code Marketplace
+
+1. Create a publisher whose ID matches `"publisher"` in
+   `editors/vscode-energy-tests/package.json` (currently `wattch`) at
+   https://marketplace.visualstudio.com/manage. If that ID is taken, change
+   `"publisher"` in `package.json`.
+2. Create an Azure DevOps personal access token with the **Marketplace →
+   Manage** scope and **All accessible organizations**.
+3. Add it as the repository secret `VSCE_PAT`.
+
+### Open VSX (VSCodium, Cursor, Gitpod)
+
+1. Sign in at https://open-vsx.org with GitHub, sign the publisher agreement,
+   and create an access token.
+2. Create the namespace once: `npx ovsx create-namespace wattch -p <token>`.
+3. Add the token as the repository secret `OVSX_PAT`.
