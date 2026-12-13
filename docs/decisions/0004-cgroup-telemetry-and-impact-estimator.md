@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed for Wattch v0.4.0.
+Implemented in Wattch v0.4.2 (protocol wire format v0.4.0).
 
 ## Context
 
@@ -131,3 +131,31 @@ stabilized core to Rust:
   Exp 16 SmartWatts comparison) before live deployment on `wattch-lab` (Exp 17).
 - High-switch-rate workloads are protected from `perf sched_switch` perturbation
   by the explicit rate guard and zero-hook fallback.
+
+## Validated Operating Envelope (v0.4.2)
+
+Bare-metal release-gate experiments on Linux 7.0 / Intel Rocket Lake (`i7-11700F`,
+8C/16T, HWP `powersave` / `balance_performance`) establish the v0.4.2 operating
+bounds:
+
+1. **Observer overhead:** Across `13 / 26 / 52 s` duration scaling, active
+   `pidfd_poll` + selective-source `GUARD_CHECK` capture decomposes into a
+   `+0.262 J` one-shot `PerfSwitchPair` setup cost (`~300–333` cross-CPU `CAL`
+   IPIs from opening/closing 32 per-CPU `perf` descriptors) plus a `+0.0281 W`
+   (`SE = 0.0081 W`) sustained floor (`+0.0066 W` guard delta over milestone-only;
+   `+0.0266 W` total at `52 s`, `+0.0475 W` at `26 s`, all inside the `<= +0.070 W`
+   budget). The `100,000 switches/s` ceiling sits cleanly below the `101,574 ctxt/s`
+   empirical perturbation knee and trips `3/3` to `4/4` on pipe/thread storms.
+2. **Stationary & drift accuracy:** On stationary `idle_light` and `moderate`
+   backgrounds (`cpu_frac <= 0.05`, `15/15` within the `5 W` LOO calibration band),
+   matched-run MAE against independently measured `W`-only baselines is
+   `0.235–0.315 W` (`0.120–0.128 W` on regime-matched references; `0.715 W`
+   unconditional when background HWP/wake regimes jump across runs), while
+   transient background drift error drops `4.7–22.9×` vs unadjusted pre/post
+   level (`level`).
+3. **Abstention boundary:** On heavy single-core and multi-core Turbo Boost
+   regimes (`cpu_frac > 0.05`), 2D `(wake_s, cpu_frac)` P-state degeneracy and
+   tickless `/proc/schedstat` flush lag yield `0/7` `5 W` LOO band coverage.
+   `pywattch.impact` detects the local multimodal residual spread and abstains
+   explicitly (`DEGRADED` when anchored by pre/post windows, `INVALID` / `None`
+   when unanchored with `calibration_high_variance`).

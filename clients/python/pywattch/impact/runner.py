@@ -274,6 +274,9 @@ class SliceMetrics:
     # False when the target's own CPU time and wake-ups could not both be removed from the
     # rest-of-system features (no per-target counters, or the perf guard tripped mid-window).
     target_subtracted: bool = True
+    # Fraction of the window covered by `INTERVAL_AVERAGE` power samples (union of their
+    # intervals). None for counter sources, whose milestone deltas cover the window by construction.
+    power_coverage: float | None = None
 
 
 def extract_slice_metrics(
@@ -416,6 +419,28 @@ def extract_slice_metrics(
     )
 
 
+# Below this fraction of a window covered by `INTERVAL_AVERAGE` power samples, the window's
+# average power is extrapolated over time with no power evidence: the run is marked invalid.
+MIN_POWER_COVERAGE = 0.9
+
+
+def _covered_ns(intervals: Sequence[tuple[int, int]]) -> int:
+    """Total length of the union of `[start, end)` intervals."""
+    total = 0
+    cur_start: int | None = None
+    cur_end = 0
+    for start, end in sorted(intervals):
+        if cur_start is None or start > cur_end:
+            if cur_start is not None:
+                total += cur_end - cur_start
+            cur_start, cur_end = start, end
+        else:
+            cur_end = max(cur_end, end)
+    if cur_start is not None:
+        total += cur_end - cur_start
+    return total
+
+
 def extract_interval_slice_metrics(
     all_batches: Sequence[RawSampleBatch],
     t0_ns: int,
@@ -441,6 +466,7 @@ def extract_interval_slice_metrics(
 
     weighted_sum = 0.0
     total_ov_ns = 0.0
+    covered: list[tuple[int, int]] = []
 
     for batch in all_batches:
         m = _sample_by_id(batch)
@@ -459,10 +485,12 @@ def extract_interval_slice_metrics(
         if ov > 0:
             weighted_sum += p_w * ov
             total_ov_ns += ov
+            covered.append((max(start_ns, t0_ns), min(end_ns, t1_ns)))
 
     if total_ov_ns <= 0.0:
         raise RuntimeError("no overlapping INTERVAL_AVERAGE power samples received during window")
     pkg_w = weighted_sum / total_ov_ns
+    power_coverage = _covered_ns(covered) / (t1_ns - t0_ns)
 
     def _avg_power_for(desc: SourceDescriptor | None) -> float | None:
         if desc is None:
@@ -508,6 +536,7 @@ def extract_interval_slice_metrics(
         gpu_w=_avg_power_for(smap.gpu_power),
         ane_w=_avg_power_for(smap.ane_power),
         target_subtracted=(not subtract_target) or (tgt_cpu is not None),
+        power_coverage=power_coverage,
     )
 
 
@@ -1141,6 +1170,12 @@ class ImpactRunner:
                 or (pre_metrics.high_switch_rate if pre_metrics else False)
                 or (post_metrics.high_switch_rate if post_metrics else False)
             )
+            power_gap = any(
+                m is not None
+                and m.power_coverage is not None
+                and m.power_coverage < MIN_POWER_COVERAGE
+                for m in (pre_metrics, during_metrics, post_metrics)
+            )
 
             obs = RunObservation(
                 run_id=rid,
@@ -1156,6 +1191,7 @@ class ImpactRunner:
                 target_counters=target_counters,
                 wrap_discontinuous=wrap_disc,
                 high_switch_rate=high_sw,
+                power_coverage_gap=power_gap,
                 observer_cost_w=self.observer_cost_w,
                 target_isolated=(target_entered_cgroup and during_metrics.target_subtracted),
             )

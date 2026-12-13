@@ -11,7 +11,7 @@ from .schema import (
     ValidityStatus,
 )
 
-ESTIMATOR_VERSION = "0.4.2-alpha"
+ESTIMATOR_VERSION = "0.4.2"
 DEFAULT_CLAIM_WORDING = (
     "Measured whole-package energy impact (measured boundary minus estimated "
     "rest-of-system counterfactual baseline); not the target's private energy."
@@ -64,6 +64,9 @@ class ImpactEstimator:
             invalid = True
         if obs.wrap_discontinuous:
             reasons.append("wrap_discontinuous")
+            invalid = True
+        if obs.power_coverage_gap:
+            reasons.append("power_coverage_gap")
             invalid = True
         if obs.high_switch_rate:
             reasons.append("high_switch_rate")
