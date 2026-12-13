@@ -62,8 +62,9 @@ version check ──┬── binaries (linux x86_64, linux aarch64, macOS arm64
    git push origin v0.5.0
    ```
 
-crates.io and PyPI never accept the same version twice. If a publish fails
-after a partial upload, fix forward with a new patch version.
+crates.io and PyPI never accept the same version twice. If the crates.io step
+stops part-way, run it again for the same tag (see [crates.io](#cratesio)). For
+any other partial upload, fix forward with a new patch version.
 
 ## One-time setup
 
@@ -77,9 +78,19 @@ warning and skips (PyPI fails instead, without affecting the others).
 2. In the GitHub repository, **Settings → Secrets and variables → Actions →
    New repository secret**: name `CARGO_REGISTRY_TOKEN`, value the token.
 
-The workflow publishes `wattch-core`, `wattch-protocol`, `wattch-daemon`,
-`wattch-cli`, `wattch-powerd`, `wattch-testd` and `wattch-mcp` in dependency
-order.
+crates.io only publishes from an account with a verified email address
+(**Account Settings → Profile**).
+
+`publish-crates.yml` publishes `wattch-core`, `wattch-protocol`,
+`wattch-daemon`, `wattch-testd`, `wattch-powerd`, `wattch-cli` and
+`wattch-mcp` in dependency order. It can resume: a version already on
+crates.io is skipped. crates.io accepts 5 brand-new crates at once, then one
+every 10 minutes, so the first release waits about 20 minutes for the last
+two crates. Later releases only update existing crates and are not held up.
+
+To finish a release whose crates.io step stopped (no token yet, or a failure
+part-way), run **Actions → Publish crates → Run workflow** with the tag, for
+example `v0.5.0`. No new tag is needed.
 
 ### PyPI (trusted publishing, no token)
 
