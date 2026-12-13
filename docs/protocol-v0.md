@@ -359,8 +359,7 @@ The preprocessor or benchmark layer may later interpret relationships.
 For research, an offline `MeasurementBoundary` binds one primary source or an
 explicitly disjoint source set to exact descriptor semantics and required
 topology. The declaration is stored in trial metadata, not sent to the daemon:
-it constrains interpretation without making acquisition policy-aware. See
-[Daemon-Based System Energy Impact Study](energy-impact-study.md).
+it constrains interpretation without making acquisition policy-aware.
 
 An explicitly disjoint set is not inferred from sibling topology. Each primary
 descriptor must carry a shared `wattch.disjoint_group` label and a unique

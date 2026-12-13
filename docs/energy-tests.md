@@ -54,6 +54,10 @@ python -m pywattch.energytest discover --root examples/energy-tests
 python -m pywattch.energytest run --root examples/energy-tests --json
 ```
 
+The runner auto-discovers only the `wattch-powerd.sock` paths. With
+`wattch-testd`, pass its socket explicitly, for example
+`--socket "$XDG_RUNTIME_DIR/wattch/wattch-testd.sock"`.
+
 The runner exits non-zero when anything failed, errored, or blew its
 budget, so it drops into CI as-is.
 

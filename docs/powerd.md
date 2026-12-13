@@ -2,7 +2,7 @@
 
 `wattch-powerd` is the Wattch powermeter daemon. It is the privileged side of
 the acquisition boundary: it reads protected energy and power sources and
-exposes Wattch protocol v0.3 on a local Unix socket. Clients (the `wattch` CLI,
+exposes Wattch protocol v0.4 on a local Unix socket. Clients (the `wattch` CLI,
 `pywattch`, the VSCode Energy Tests extension) stay unprivileged.
 
 The daemon is intentionally dumb: it lists sources, reads raw counter or tool
@@ -164,9 +164,6 @@ beside RAPL does not make it part of the energy sum.
   `wattch.disjoint_member` values. Current `powermetrics` descriptors do not
   assert those labels, so the default is separate outcomes.
 - No current backend supports the phrase "whole-machine electrical energy."
-
-See [Daemon-Based System Energy Impact Study](energy-impact-study.md) for the
-boundary contract, calibration protocol, and permitted claim language.
 
 ## Socket path
 
