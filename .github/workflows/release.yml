@@ -1,0 +1,268 @@
+name: Release
+
+# Push a tag `vX.Y.Z` to build every artifact, attach them to a GitHub
+# Release, and publish to crates.io, PyPI, the VS Code Marketplace and
+# Open VSX. Run it by hand (workflow_dispatch) to build the same artifacts
+# without publishing anything: they appear on the run page.
+#
+# One-time setup per registry is described in docs/development/releasing.md.
+# A registry whose credentials are missing is skipped with a warning; it never
+# blocks the GitHub Release or the other registries.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    name: Check versions
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      prerelease: ${{ steps.check.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - id: check
+        name: All packages carry the same version (and match the tag)
+        shell: python
+        run: |
+          import json, os, re, sys, tomllib
+
+          with open("Cargo.toml", "rb") as f:
+              cargo = tomllib.load(f)["workspace"]["package"]["version"]
+          with open("clients/python/pyproject.toml", "rb") as f:
+              pyproject = tomllib.load(f)["project"]["version"]
+          with open("editors/vscode-energy-tests/package.json") as f:
+              vscode = json.load(f)["version"]
+
+          def dunder(path):
+              text = open(path).read()
+              return re.search(r'^__version__ = "([^"]+)"', text, re.M).group(1)
+
+          found = {
+              "Cargo.toml [workspace.package]": cargo,
+              "clients/python/pyproject.toml": pyproject,
+              "clients/python/pywattch/__init__.py": dunder("clients/python/pywattch/__init__.py"),
+              "clients/python/pywattch/client.py": dunder("clients/python/pywattch/client.py"),
+              "editors/vscode-energy-tests/package.json": vscode,
+          }
+          if os.environ["GITHUB_REF_TYPE"] == "tag":
+              found["git tag"] = os.environ["GITHUB_REF_NAME"].removeprefix("v")
+
+          for where, value in found.items():
+              print(f"{value:>12}  {where}")
+          if len(set(found.values())) != 1:
+              sys.exit("::error::versions differ; bump them together (docs/development/releasing.md)")
+
+          version = cargo
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              out.write(f"version={version}\n")
+              out.write(f"prerelease={'true' if '-' in version else 'false'}\n")
+
+  binaries:
+    name: Binaries (${{ matrix.target }})
+    needs: version
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # ubuntu-22.04 keeps the glibc floor at 2.35 so the binaries run on
+          # older distributions too. musl is avoided on purpose: the NVML
+          # backend dlopen()s libnvidia-ml.so.1 at runtime.
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-22.04
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-22.04-arm
+          - target: aarch64-apple-darwin
+            os: macos-14
+    env:
+      ARCHIVE: wattch-${{ needs.version.outputs.version }}-${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.target }}
+      - name: Build
+        run: >
+          cargo build --release --locked
+          -p wattch-powerd -p wattch-cli -p wattch-testd -p wattch-mcp
+      - name: Package
+        shell: bash
+        run: |
+          mkdir -p "$ARCHIVE/bin"
+          for bin in wattch-powerd wattch wattch-testd wattch-mcp; do
+            cp "target/release/$bin" "$ARCHIVE/bin/"
+          done
+          cp README.md LICENSE-MIT LICENSE-APACHE "$ARCHIVE/"
+          if [[ "$RUNNER_OS" == "Linux" ]]; then
+            mkdir -p "$ARCHIVE/systemd"
+            cp packaging/wattch-powerd.service packaging/wattch-powerd.socket "$ARCHIVE/systemd/"
+          fi
+          "$ARCHIVE/bin/wattch" version
+          tar -czf "$ARCHIVE.tar.gz" "$ARCHIVE"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.target }}
+          path: ${{ env.ARCHIVE }}.tar.gz
+          if-no-files-found: error
+
+  python:
+    name: Python sdist + wheel
+    needs: version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install build twine
+      - run: python -m build clients/python --outdir dist
+      - run: twine check --strict dist/*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-python
+          path: dist/*
+          if-no-files-found: error
+
+  vscode:
+    name: VS Code extension (.vsix)
+    needs: version
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: editors/vscode-energy-tests
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: editors/vscode-energy-tests/package-lock.json
+      - run: npm ci
+      - run: npm test
+      - name: Package
+        run: >
+          npx --yes @vscode/vsce@4.1.1 package --no-dependencies
+          --out wattch-energy-tests-${{ needs.version.outputs.version }}.vsix
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-vscode
+          path: editors/vscode-energy-tests/*.vsix
+          if-no-files-found: error
+
+  crates:
+    name: Crates (dry run)
+    needs: version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # Packages and builds every crate exactly as crates.io will see it,
+      # with intra-workspace dependencies resolved from a local overlay.
+      - run: cargo publish --workspace --locked --dry-run
+
+  github-release:
+    name: GitHub Release
+    if: github.ref_type == 'tag'
+    needs: [version, binaries, python, vscode, crates]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: dist-*
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        working-directory: dist
+        run: |
+          sha256sum * > SHA256SUMS
+          cat SHA256SUMS
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          PRERELEASE: ${{ needs.version.outputs.prerelease }}
+        run: |
+          flags=(--repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes --title "Wattch $TAG")
+          if [[ "$PRERELEASE" == "true" ]]; then flags+=(--prerelease); fi
+          gh release create "$TAG" "${flags[@]}" dist/*
+
+  publish-crates:
+    name: Publish to crates.io
+    needs: github-release
+    runs-on: ubuntu-latest
+    environment: crates-io
+    env:
+      CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+    steps:
+      - if: env.CARGO_REGISTRY_TOKEN == ''
+        run: echo "::warning::CARGO_REGISTRY_TOKEN is not set; skipping crates.io"
+      - if: env.CARGO_REGISTRY_TOKEN != ''
+        uses: actions/checkout@v4
+      - if: env.CARGO_REGISTRY_TOKEN != ''
+        uses: dtolnay/rust-toolchain@stable
+      # Publishes the seven crates in dependency order and waits for each one
+      # to appear in the index before the next.
+      - if: env.CARGO_REGISTRY_TOKEN != ''
+        run: cargo publish --workspace --locked
+
+  publish-pypi:
+    name: Publish to PyPI
+    needs: github-release
+    runs-on: ubuntu-latest
+    # Trusted publishing: no token. PyPI must list this repository,
+    # workflow file `release.yml` and environment `pypi` as a trusted publisher.
+    environment:
+      name: pypi
+      url: https://pypi.org/project/pywattch/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist-python
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@release/v1
+
+  publish-vscode:
+    name: Publish VS Code extension
+    needs: [version, github-release]
+    # The Marketplace rejects semver pre-release versions (0.6.0-rc.1).
+    if: needs.version.outputs.prerelease != 'true'
+    runs-on: ubuntu-latest
+    environment: vscode-marketplace
+    env:
+      VSCE_PAT: ${{ secrets.VSCE_PAT }}
+      OVSX_PAT: ${{ secrets.OVSX_PAT }}
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist-vscode
+          path: dist
+      - name: Visual Studio Marketplace
+        if: env.VSCE_PAT != ''
+        run: npx --yes @vscode/vsce@4.1.1 publish --skip-duplicate --packagePath dist/*.vsix
+      - name: Open VSX
+        if: env.OVSX_PAT != ''
+        run: npx --yes ovsx@1.5.0 publish --skip-duplicate --packagePath dist/*.vsix
+      - if: env.VSCE_PAT == '' || env.OVSX_PAT == ''
+        run: echo "::warning::VSCE_PAT and/or OVSX_PAT is not set; that registry was skipped"
