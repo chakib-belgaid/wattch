@@ -444,3 +444,66 @@ def test_millijoule_gpu_energy_converts_to_joules_without_double_counting_power(
         assert trace[0].total_joules == pytest.approx(2.5)
     finally:
         daemon.close()
+
+
+def test_gpu_only_capture_on_cpu_and_gpu_daemon_counts_the_gpu():
+    # Selecting only the GPU energy source on a composed CPU/NVML daemon must
+    # not let the uncaptured CPU package exclude the GPU from total_joules.
+    from conftest import FakeDaemon
+
+    cpu_desc = {
+        "local_source_id": 1,
+        "source_uid": "linux-rapl://fake-node/powercap/intel-rapl/0/energy",
+        "node_id": "fake-node",
+        "backend": "linux-rapl",
+        "kind": "CPU_PACKAGE_ENERGY",
+        "unit": "MICROJOULE",
+        "temporality": "CUMULATIVE",
+        "evidence_class": "RAW_HARDWARE_COUNTER",
+        "source_path": "powercap/intel-rapl/0/energy",
+        "parent_source_uid": None,
+        "clock_domain": "monotonic",
+        "sampling_mode": "POLLED",
+        "nominal_period_ns": None,
+        "max_value": None,
+        "resolution": None,
+        "labels": {"driver_namespace": "intel-rapl"},
+    }
+    gpu_desc = {
+        "local_source_id": 2,
+        "source_uid": "nvidia-nvml://fake-node/gpu/0/energy",
+        "node_id": "fake-node",
+        "backend": "nvidia-nvml",
+        "kind": "GPU_ENERGY",
+        "unit": "MILLIJOULE",
+        "temporality": "CUMULATIVE",
+        "evidence_class": "RAW_SENSOR_READING",
+        "source_path": "gpu/0/energy",
+        "parent_source_uid": None,
+        "clock_domain": "monotonic",
+        "sampling_mode": "POLLED",
+        "nominal_period_ns": None,
+        "max_value": None,
+        "resolution": None,
+        "labels": {"gpu_index": "0"},
+    }
+    readings = [
+        [(1, {"type": "i64", "value": 1_000_000}), (2, {"type": "i64", "value": 10_000})],
+        [(1, {"type": "i64", "value": 4_000_000}), (2, {"type": "i64", "value": 12_500})],
+    ]
+
+    def value_fn(tick: int):
+        return readings[min(tick, len(readings) - 1)]
+
+    daemon = FakeDaemon(descriptors=[cpu_desc, gpu_desc], value_fn=value_fn)
+    try:
+        meter = EnergyMeter(socket_path=daemon.socket_path, interval_ms=0, source_ids=[2])
+        meter.start(tag="gpu-only")
+        time.sleep(0.05)
+        meter.stop()
+        sample = meter.get_trace()[0]
+        assert sample.energy["gpu/0/energy"] == pytest.approx(2.5)
+        assert sample.top_level_domains == ("gpu/0/energy",)
+        assert sample.total_joules == pytest.approx(2.5)
+    finally:
+        daemon.close()
