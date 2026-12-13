@@ -23,7 +23,7 @@ jobs:
 
   macos:
     # Release binaries ship for Apple Silicon; keep the workspace compiling there.
-    runs-on: macos-14
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable

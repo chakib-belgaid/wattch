@@ -86,7 +86,7 @@ jobs:
           - target: aarch64-unknown-linux-gnu
             os: ubuntu-22.04-arm
           - target: aarch64-apple-darwin
-            os: macos-14
+            os: macos-latest
     env:
       ARCHIVE: wattch-${{ needs.version.outputs.version }}-${{ matrix.target }}
     steps:
