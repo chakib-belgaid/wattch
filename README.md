@@ -4,7 +4,7 @@
 [![Release](https://img.shields.io/github/v/release/chakib-belgaid/wattch?sort=semver)](https://github.com/chakib-belgaid/wattch/releases/latest)
 [![crates.io](https://img.shields.io/crates/v/wattch-cli.svg)](https://crates.io/crates/wattch-cli)
 [![PyPI](https://img.shields.io/pypi/v/pywattch.svg)](https://pypi.org/project/pywattch/)
-[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Docs](https://img.shields.io/badge/docs-chakibbelgaid.com%2Fwattch-0b7a68.svg)](https://chakibbelgaid.com/wattch/)
 
 **Trace-first energy measurement for software and AI workloads.**
@@ -55,7 +55,7 @@ Every tagged release ships the same version of all four deliverables. Pick what 
 | Python client, profiler, energy tests, `wattch-impact` | [PyPI](https://pypi.org/project/pywattch/) | `pip install pywattch` |
 | VSCode "Energy & Impact" extension | VS Code Marketplace / Open VSX, or the `.vsix` on the release page | `code --install-extension wattch-energy-tests-<version>.vsix` |
 
-Release archives exist for `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu` (glibc 2.35+) and `aarch64-apple-darwin`. Each holds `bin/`, the licenses, and on Linux the systemd units. `SHA256SUMS` covers every file on the release page.
+Release archives exist for `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu` (glibc 2.35+) and `aarch64-apple-darwin`. Each holds `bin/`, `LICENSE`, and on Linux the systemd units. `SHA256SUMS` covers every file on the release page.
 
 ```bash
 VERSION=0.5.0
@@ -208,9 +208,6 @@ git tag v0.5.0 && git push origin v0.5.0
 
 ## License
 
-Licensed under either of
+Licensed under the Apache License, Version 2.0 ([LICENSE](LICENSE) or http://www.apache.org/licenses/LICENSE-2.0).
 
-- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE) or http://www.apache.org/licenses/LICENSE-2.0)
-- MIT license ([LICENSE-MIT](LICENSE-MIT) or http://opensource.org/licenses/MIT)
-
-at your option.
+Code published before the switch to Apache-2.0 was also offered under the MIT license; that grant stays valid for those earlier revisions.

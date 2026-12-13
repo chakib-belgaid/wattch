@@ -189,6 +189,14 @@ Things to know when reading them:
 - Samples in one batch can have different timestamps. Above, source 5 (`linux-os`) was read about 160 µs after sources 1–4 (`synthetic`): a composite keeps each child backend's own instant.
 - `sequence_no` moves forward per source, and `batch_sequence_no` moves forward per stream. Forward gaps are valid evidence and are reported as a quality signal. Replays and regressions are rejected.
 
+Plotted, a cumulative counter is a rising line; the watts a reader expects
+exist only after a client divides deltas by time:
+
+![Raw cumulative package counter rising over a 2 second synthetic capture, and the derived power per 100 ms window for package, core, DRAM and GPU](../assets/figures/capture-power.light.svg#gh-light-mode-only)
+![Raw cumulative package counter rising over a 2 second synthetic capture, and the derived power per 100 ms window for package, core, DRAM and GPU](../assets/figures/capture-power.dark.svg#gh-dark-mode-only)
+
+*Synthetic backend, seed 7. Regenerate with `docs/assets/figures/generate.py`.*
+
 ## Source hierarchy
 
 Nesting is expressed by `source_path` and `parent_source_uid`. This is the topology of the synthetic backend:
@@ -212,7 +220,12 @@ The synthetic backend imitates this. On each tick it derives the core step (abou
 | core (child) | 87 508 |
 | dram (child) | 21 595 |
 
-Adding all three gives 273 265 µJ, a number that describes nothing: the child steps were derived from the package step, not measured beside it.
+Adding all three gives 273 265 µJ, a number that describes nothing: the child steps were derived from the package step, not measured beside it. Over a whole capture the error is large:
+
+![Bar chart: the package total compared with the naive sum of package, core and DRAM, which is about two thirds larger](../assets/figures/nested-double-count.light.svg#gh-light-mode-only)
+![Bar chart: the package total compared with the naive sum of package, core and DRAM, which is about two thirds larger](../assets/figures/nested-double-count.dark.svg#gh-dark-mode-only)
+
+*Synthetic backend, seed 7. The top-level total is what `pywattch` reports as `total_joules`.*
 
 :::warning
 Never sum parent and child counters. Do not sum independent sources either, unless an offline measurement boundary shows they are disjoint. `intel-rapl` and `intel-rapl-mmio` zones can expose overlapping views of the same physical domain. [powerd](../powerd.md) lists which claims each backend supports.
@@ -234,6 +247,11 @@ To compute a cumulative delta offline from two samples of one source:
 ```
 
 Reject the window if either sample has `wrap_discontinuous: true` or if `wrap_count_end < wrap_count_start`. The design is in [ADR 0003](../decisions/0003-milestone-mode-and-wrap-count.md).
+
+![Line chart: a raw counter climbs to 98 J, drops to 1 J at the wrap, and climbs again; the unwrapped series adds 100 J back and keeps rising](../assets/figures/counter-wrap.light.svg#gh-light-mode-only)
+![Line chart: a raw counter climbs to 98 J, drops to 1 J at the wrap, and climbs again; the unwrapped series adds 100 J back and keeps rising](../assets/figures/counter-wrap.dark.svg#gh-dark-mode-only)
+
+*Deterministic data from `wattch-testd --dry-run` on `examples/scenarios/quality_faults.json`. That scenario has no `wrap_count`, so the client can only infer one wrap per interval from the value going down; `wrap_count` removes that ambiguity on `linux-rapl`.*
 
 Today only `linux-rapl` sets `wrap_count`. `linux-perf-rapl` counts are already accumulated by the kernel into 64-bit values. The synthetic backend declares a `max_value` but does not emit `wrap_count`. A wrap-tracked sample has this shape (illustrative values):
 

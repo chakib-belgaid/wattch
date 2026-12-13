@@ -1,0 +1,97 @@
+<?xml version="1.0" encoding="utf-8" standalone="no"?>
+<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN"
+  "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" width="648pt" height="216pt" viewBox="0 0 648 216" xmlns="http://www.w3.org/2000/svg" version="1.1">
+ <metadata>
+  <rdf:RDF xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:cc="http://creativecommons.org/ns#" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+   <cc:Work>
+    <dc:type rdf:resource="http://purl.org/dc/dcmitype/StillImage"/>
+    <dc:format>image/svg+xml</dc:format>
+   </cc:Work>
+  </rdf:RDF>
+ </metadata>
+ <defs>
+  <style type="text/css">*{stroke-linejoin: round; stroke-linecap: butt}</style>
+ </defs>
+ <g id="figure_1">
+  <g id="patch_1">
+   <path d="M 0 216 
+L 648 216 
+L 648 0 
+L 0 0 
+L 0 216 
+z
+" style="fill: none"/>
+  </g>
+  <g id="axes_1">
+   <g id="patch_2">
+    <path d="M 12.96 90.72 
+L 633.17376 90.72 
+L 633.17376 49.8528 
+L 12.96 49.8528 
+z
+" clip-path="url(#p23b21f3385)" style="fill: #1b64be"/>
+   </g>
+   <g id="patch_3">
+    <path d="M 12.96 138.24 
+L 633.17376 138.24 
+L 633.17376 97.3728 
+L 12.96 97.3728 
+z
+" clip-path="url(#p23b21f3385)" style="fill: #1b64be"/>
+   </g>
+   <g id="patch_4">
+    <path d="M 12.96 185.76 
+L 323.780144 185.76 
+L 323.780144 144.8928 
+L 12.96 144.8928 
+z
+" clip-path="url(#p23b21f3385)" style="fill: #1b64be"/>
+   </g>
+   <g id="patch_5">
+    <path d="M 325.646384 185.76 
+L 510.227124 185.76 
+L 510.227124 144.8928 
+L 325.646384 144.8928 
+z
+" clip-path="url(#p23b21f3385)" style="fill: #1b64be"/>
+   </g>
+   <g id="patch_6">
+    <path d="M 512.093364 185.76 
+L 633.17376 185.76 
+L 633.17376 144.8928 
+L 512.093364 144.8928 
+z
+" clip-path="url(#p23b21f3385)" style="fill: #1b64be"/>
+   </g>
+   <g id="text_1">
+    <text style="font-size: 10px; font-family: 'Inter', 'Helvetica', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: start; fill: #efefef" x="17.93664" y="73.924095" transform="rotate(-0 17.93664 73.924095)">&lt;module&gt;  6.67 J · 100%</text>
+   </g>
+   <g id="text_2">
+    <text style="font-size: 10px; font-family: 'Inter', 'Helvetica', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: start; fill: #efefef" x="17.93664" y="121.444095" transform="rotate(-0 17.93664 121.444095)">main  6.67 J · 100%</text>
+   </g>
+   <g id="text_3">
+    <text style="font-size: 10px; font-family: 'Inter', 'Helvetica', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: start; fill: #efefef" x="17.93664" y="168.964095" transform="rotate(-0 17.93664 168.964095)">compute  3.35 J · 50%</text>
+   </g>
+   <g id="text_4">
+    <text style="font-size: 10px; font-family: 'Inter', 'Helvetica', 'Arial', 'DejaVu Sans', sans-serif; fill: #efefef" transform="translate(330.623024 162.914291)">parse</text>
+    <text style="font-size: 10px; font-family: 'Inter', 'Helvetica', 'Arial', 'DejaVu Sans', sans-serif; fill: #efefef" transform="translate(330.623024 175.0139)">2.00 J · 30%</text>
+   </g>
+   <g id="text_5">
+    <text style="font-size: 10px; font-family: 'Inter', 'Helvetica', 'Arial', 'DejaVu Sans', sans-serif; fill: #efefef" transform="translate(517.070004 162.914291)">sleep</text>
+    <text style="font-size: 10px; font-family: 'Inter', 'Helvetica', 'Arial', 'DejaVu Sans', sans-serif; fill: #efefef" transform="translate(517.070004 175.0139)">1.32 J · 20%</text>
+   </g>
+   <g id="text_6">
+    <text style="font-weight: 700; font-size: 11px; font-family: 'Inter', 'Helvetica', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: start; fill: #efefef" x="12.96" y="37.2" transform="rotate(-0 12.96 37.2)">EnergyProfiler: 6.67 J over 0.51 s, attributed by time share (width = joules)</text>
+   </g>
+  </g>
+  <g id="text_7">
+   <text style="font-size: 9px; font-family: 'Inter', 'Helvetica', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: start; fill: #9c9c9c" x="6.48" y="211.669102" transform="rotate(-0 6.48 211.669102)">Synthetic data: wattch-powerd --backend synthetic (seed 7), not a hardware measurement. Program: the example on this page.</text>
+  </g>
+ </g>
+ <defs>
+  <clipPath id="p23b21f3385">
+   <rect x="12.96" y="43.2" width="622.08" height="142.56"/>
+  </clipPath>
+ </defs>
+</svg>

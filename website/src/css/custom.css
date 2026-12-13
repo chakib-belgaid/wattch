@@ -35,3 +35,11 @@
 .markdown table code {
   white-space: nowrap;
 }
+
+/* Themed images, GitHub convention: docs embed a light and a dark variant
+   (name.light.svg#gh-light-mode-only + name.dark.svg#gh-dark-mode-only);
+   show only the one matching the active theme. */
+[data-theme='light'] img[src$='#gh-dark-mode-only'],
+[data-theme='dark'] img[src$='#gh-light-mode-only'] {
+  display: none;
+}

@@ -4,6 +4,13 @@
 existing Wattch daemon and immutable run artifacts. It is a client adapter, not
 a daemon backend or an energy-analysis service.
 
+```mermaid
+flowchart LR
+  A["coding agent<br/>(Codex, Claude Code, ...)"] -- "MCP over stdio" --> M["wattch-mcp<br/>unprivileged, bounded"]
+  M -- "Unix socket" --> D["wattch-powerd /<br/>wattch-testd"]
+  M -- "read / write" --> R[("runs/&lt;run-id&gt;/<br/>immutable artifacts")]
+```
+
 ## Register with Codex
 
 Build an absolute server command and bind its file access to the project:

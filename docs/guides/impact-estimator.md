@@ -71,6 +71,28 @@ wattch-impact [DEGRADED (model_uncalibrated)]  run=impact-a941dfeafc59  boundary
 
 `ImpactRunner.run_command` opens a milestone-only capture (`interval_ms=0`, `event_reads=True`) that subscribes only to the sources it needs. It then stamps four events. The daemon attaches a raw counter read to each one:
 
+```mermaid
+sequenceDiagram
+  participant R as ImpactRunner
+  participant D as wattch-powerd
+  participant T as target command
+  R->>D: StartCapture (interval_ms=0, event_reads=true, cgroup_path)
+  R->>D: RecordEvent PRE_WINDOW_START
+  Note over R,D: pre window (--pre-s): rest-of-system baseline
+  R->>T: spawn inside the transient cgroup
+  R->>D: RecordEvent TARGET_SPAWN
+  R->>D: RecordEvent GUARD_CHECK (0.25 s, doubling to 2 s)
+  T-->>R: exit
+  R->>D: RecordEvent TARGET_EXIT
+  Note over R,D: post window (--post-s): recovery baseline
+  R->>D: RecordEvent RECOVERY_END
+  R->>D: StopCapture
+  Note over R: windows, deltas, baselines and verdict are computed here, never in the daemon
+```
+
+Each `RecordEvent` comes back with a raw counter read attached, so every
+window boundary is one daemon read:
+
 ```text
 PRE_WINDOW_START --pre-s--> TARGET_SPAWN --target runs--> TARGET_EXIT --post-s--> RECOVERY_END
 ```

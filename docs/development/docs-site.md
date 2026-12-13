@@ -119,3 +119,39 @@ domain (`url: https://chakibbelgaid.com`, `baseUrl: /wattch/`). If the
 repository is renamed or the domain changes, update `url` and `baseUrl` in
 `website/docusaurus.config.ts`. A wrong `url` does not break the site; it
 breaks canonical links and `sitemap.xml`.
+
+## Figures and screenshots
+
+Every chart and screenshot in the docs comes from Wattch's own synthetic
+daemons, never from a real power meter, and each caption says so. That keeps
+them reproducible on any machine, CI included.
+
+**Charts** (`docs/assets/figures/*.svg`) are drawn by
+`docs/assets/figures/generate.py` from a live `wattch-powerd --backend
+synthetic --seed 7` capture and from `wattch-testd --dry-run` output. Each
+figure exists as `.light.svg` and `.dark.svg`:
+
+```bash
+cargo build -p wattch-powerd -p wattch-testd
+python3 -m venv .venv-figures
+.venv-figures/bin/pip install -e 'clients/python[profiler]' matplotlib
+.venv-figures/bin/python docs/assets/figures/generate.py
+```
+
+**Screenshots** (`docs/assets/screenshots/*.png`) are of a real VS Code:
+`code-server` (npm, Node 24) with the packaged extension installed, a
+workspace holding `examples/energy-tests/energy_test_demo.py`, and
+`wattch-powerd --backend synthetic` on its default socket.
+`docs/assets/screenshots/capture-vscode.js` drives it with Playwright and
+writes a light and a dark capture of each view.
+
+Embed a themed pair so the reader sees the one matching their theme (this also
+works on GitHub):
+
+```md
+![Alt text](../assets/figures/name.light.svg#gh-light-mode-only)
+![Alt text](../assets/figures/name.dark.svg#gh-dark-mode-only)
+```
+
+Diagrams that carry no data are Mermaid code blocks (` ```mermaid `), which
+the site renders and themes itself.

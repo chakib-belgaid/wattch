@@ -46,7 +46,20 @@ Later transports may include TCP or named pipes, but the initial production boun
 
 ## Wire format (v0.4)
 
-Every message is one frame:
+Every message is one frame: a fixed 16-byte little-endian header, then the
+payload.
+
+```mermaid
+packet
+title WCH0 frame
+0-31: "magic WCH0"
+32-47: "wire major (u16)"
+48-63: "wire minor (u16)"
+64-79: "frame kind (u16)"
+80-95: "flags (u16)"
+96-127: "payload length (u32, ≤ 16 MiB)"
+128-159: "payload: JSON in v0.4 (variable length, drawn as one row)"
+```
 
 ```text
 magic            4 bytes   "WCH0"

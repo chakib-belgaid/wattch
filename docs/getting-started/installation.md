@@ -18,7 +18,7 @@ source.
 
 Release archives exist for `x86_64-unknown-linux-gnu`,
 `aarch64-unknown-linux-gnu` (glibc 2.35 or newer) and `aarch64-apple-darwin`.
-Each holds `bin/`, the licenses and, on Linux, the systemd units in
+Each holds `bin/`, `LICENSE` and, on Linux, the systemd units in
 `systemd/`. Verify downloads against `SHA256SUMS` on the same page.
 
 ```bash

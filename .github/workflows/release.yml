@@ -106,7 +106,7 @@ jobs:
           for bin in wattch-powerd wattch wattch-testd wattch-mcp; do
             cp "target/release/$bin" "$ARCHIVE/bin/"
           done
-          cp README.md LICENSE-MIT LICENSE-APACHE "$ARCHIVE/"
+          cp README.md LICENSE "$ARCHIVE/"
           if [[ "$RUNNER_OS" == "Linux" ]]; then
             mkdir -p "$ARCHIVE/systemd"
             cp packaging/wattch-powerd.service packaging/wattch-powerd.socket "$ARCHIVE/systemd/"

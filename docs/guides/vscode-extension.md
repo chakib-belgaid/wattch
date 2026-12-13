@@ -62,6 +62,11 @@ The extension runs these commands, from `energyTests.rootDir` (default: the firs
 
 The results open in a webview tab (scripts disabled). The tab has a summary line (passed, failed, errors, over budget, socket), then one row per test: status, wall time, total energy, one column per energy domain the report contains (for example `cpu/package/0/energy`), and the budget.
 
+![VS Code with the Energy Tests view listing three passed tests and the Wattch Energy Tests tab showing time, total energy, per-domain joules and budget](../assets/screenshots/vscode-energy-tests.light.png#gh-light-mode-only)
+![VS Code with the Energy Tests view listing three passed tests and the Wattch Energy Tests tab showing time, total energy, per-domain joules and budget](../assets/screenshots/vscode-energy-tests.dark.png#gh-dark-mode-only)
+
+*`examples/energy-tests` run against `wattch-powerd --backend synthetic` (code-server 4.150, VS Code 1.150). Synthetic values: good for wiring and UI, not for claims.*
+
 ## Impact commands
 
 These commands call `python -m pywattch.impact.cli` with `--format json`. They pass `--socket` when it is configured and `--model` when `energyTests.impactModelPath` is set. Otherwise the CLI uses its cached model.
@@ -72,6 +77,11 @@ These commands call `python -m pywattch.impact.cli` with `--format json`. They p
 | **Wattch: Compare Two Commands (A/B ABBA)** | `compare --shell --repeats 1 --pre-s … --post-s … --quiet-target --cmd-a … --cmd-b …` | an "invalid" banner with reasons when it applies, cards for A, B and delta (B − A, percent, pairs where B was lower), and a per-run table |
 | **Wattch: Calibrate Host Counterfactual Model** | `calibrate --quiet [--quick]`, 3-minute timeout | a notification with points, digest and LOO median error, then the status view |
 | **Wattch: Check Daemon & Model Status** | `status`, 15-second timeout | daemon card (connected, name, version, protocol, socket, source count, boundary) and model card |
+
+![The Wattch Counterfactual Impact tab: a DEGRADED badge with reason model_uncalibrated, Approach A and Approach B cards, and a telemetry table](../assets/screenshots/vscode-impact.light.png#gh-light-mode-only)
+![The Wattch Counterfactual Impact tab: a DEGRADED badge with reason model_uncalibrated, Approach A and Approach B cards, and a telemetry table](../assets/screenshots/vscode-impact.dark.png#gh-dark-mode-only)
+
+*Measure Command against `wattch-powerd --backend synthetic` with no calibrated model, so the run is honestly flagged `DEGRADED (model_uncalibrated)`. Synthetic counters do not respond to the command; the numbers mean nothing.*
 
 The Measure prompt is pre-filled with the last command you ran. If there is none and the active editor holds a `.py` file, it is pre-filled with `<pythonPath> "<file>"`. The target's own output is discarded (`--quiet-target`). Compare always runs one ABBA block, which is four runs. For more repeats, use the CLI. Progress notifications cannot be cancelled. Errors from test runs and impact commands appear in the results tab. Discovery failures appear as notifications.
 

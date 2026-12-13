@@ -96,6 +96,15 @@ Energy profile: 6.2253 J over 0.484 s (attribution: time_share_estimate, not a p
     1.2900 J  20.7%      sleep  (<built-in>:0)
 ```
 
+The same tree drawn as an icicle, where width is attributed joules (from a
+separate run of the same program, so the numbers differ slightly):
+
+![Icicle chart: module and main span the full width; below them compute takes about half, sleep and parse about a quarter each](../assets/figures/profiler-icicle.light.svg#gh-light-mode-only)
+![Icicle chart: module and main span the full width; below them compute takes about half, sleep and parse about a quarter each](../assets/figures/profiler-icicle.dark.svg#gh-dark-mode-only)
+
+*Synthetic backend: attribution follows time share, so on synthetic counters the
+widths reflect wall time only.*
+
 The header gives the total, the profiled wall-clock time and the joules of each
 domain. The total counts only top-level domains: the core and DRAM zones are
 children of the package zone, so here the total equals the package zone. Each tree line gives the joules attributed to the frame and its
