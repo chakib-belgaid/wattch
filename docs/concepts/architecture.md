@@ -46,6 +46,7 @@ flowchart TB
 | `crates/wattch-cli` | The `wattch` binary: `sources`, `capture`, `run`, `inspect`, `validate`, `version`. |
 | `crates/wattch-mcp` | MCP stdio adapter so local coding agents can capture and read artifacts. |
 | `clients/python` | `pywattch`: protocol client, pyJoules-style API, handlers, profiler, energy tests, impact estimator. |
+| `clients/java`, `clients/javascript`, `clients/go` | Ports of pywattch's protocol client, meter, handlers and higher-order helpers. See [Java, JavaScript and Go clients](../guides/other-clients.md). |
 | `editors/vscode-energy-tests` | VSCode test view over `pywattch` energy tests. |
 
 Both daemons share `wattch-daemon`, so `wattch-testd` exercises the exact

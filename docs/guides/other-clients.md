@@ -90,6 +90,44 @@ cargo build -p wattch-testd
 cd clients/java && mvn -q verify
 ```
 
+## JavaScript
+
+```js
+import { CSVHandler, measure, measureEnergy, withEnergyContext } from "wattch-client";
+
+// Measure every call, like @measure_energy (PrintHandler on stdout by default).
+const trainEpoch = measureEnergy(
+  async function trainEpoch(model, data) { /* ... */ },
+  { intervalMs: 10, handler: new CSVHandler("energy.csv") },
+);
+await trainEpoch(model, data);
+
+// Scoped phases, like EnergyContext.
+const result = await withEnergyContext({ tag: "phase1" }, async (ctx) => {
+  await workOne();
+  await ctx.record("phase2");
+  return workTwo();
+});
+
+// Value and trace, no handler.
+const { value, trace } = await measure(() => solve(problem));
+```
+
+Every helper takes the same options object (`socketPath`, `intervalMs`,
+`sourceIds`, `firstSampleTimeoutMs`, `tag`, `handler`); a handler is a
+function or an object with `process(trace)`. The API is asynchronous.
+Protocol integers that are 64-bit unsigned on the wire (`monotonic_ns`,
+sequence numbers, `wrap_count`) are decoded as `bigint`, because
+`monotonic_ns` passes 2^53 after about 104 days of uptime. Tests:
+
+```bash
+cargo build -p wattch-testd
+```
+
+```bash
+cd clients/javascript && npm ci && npm test
+```
+
 ## Go
 
 ```go
