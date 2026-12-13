@@ -17,6 +17,10 @@ rust-version = "1.78"
 license = "MIT OR Apache-2.0"
 authors = ["Mohammed Chakib Belgaid"]
 repository = "https://github.com/chakib-belgaid/wattch"
+homepage = "https://chakibbelgaid.com/wattch/"
+readme = "README.md"
+keywords = ["energy", "rapl", "power", "measurement", "telemetry"]
+categories = ["command-line-utilities", "development-tools::profiling", "hardware-support"]
 
 [workspace.dependencies]
 anyhow = "1"
@@ -32,6 +36,6 @@ serde_json = "1"
 thiserror = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-wattch-core = { path = "crates/wattch-core" }
-wattch-protocol = { path = "crates/wattch-protocol" }
-wattch-daemon = { path = "crates/wattch-daemon" }
+wattch-core = { path = "crates/wattch-core", version = "0.5.0" }
+wattch-protocol = { path = "crates/wattch-protocol", version = "0.5.0" }
+wattch-daemon = { path = "crates/wattch-daemon", version = "0.5.0" }
