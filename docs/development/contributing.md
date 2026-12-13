@@ -146,4 +146,4 @@ research claims.
 
 ## License
 
-Contributions are dual-licensed under MIT or Apache-2.0, like the project.
+Wattch is licensed under the [Apache License 2.0](https://github.com/chakib-belgaid/wattch/blob/main/LICENSE). Contributions are accepted under the same license.

@@ -155,7 +155,7 @@ const config: Config = {
           ],
         },
       ],
-      copyright: `Wattch is dual-licensed under MIT or Apache-2.0. Built with Docusaurus.`,
+      copyright: `Wattch is licensed under the Apache License 2.0. Built with Docusaurus.`,
     },
     prism: {
       theme: prismThemes.github,
