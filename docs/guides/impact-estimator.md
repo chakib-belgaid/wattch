@@ -120,7 +120,7 @@ The model is saved as JSON to `$XDG_CACHE_HOME/wattch/host_model.json` (default 
 
 | Verdict | When |
 | --- | --- |
-| `INVALID` | `invalid_measurement_window` (non-positive duration or non-finite power), `wrap_discontinuous`, or `no_baseline_available` (no pre/post window and no usable model) |
+| `INVALID` | `invalid_measurement_window` (non-positive duration or non-finite power), `wrap_discontinuous`, `power_coverage_gap` (interval power samples, as on macOS, cover less than 90 % of a measured window), or `no_baseline_available` (no pre/post window and no usable model) |
 | `DEGRADED` | any other reason: `model_uncalibrated`, `missing_model_features`, `target_not_isolated`, `unanchored_model_only`, `anchor_gap_exceeded`, `out_of_calibrated_range`, `anchor_out_of_calibrated_range`, `calibration_high_variance`, `level_drift_divergence`, `high_switch_rate` |
 | `VALID` | no reason was raised |
 

@@ -65,6 +65,9 @@ class ImpactEstimator:
         if obs.wrap_discontinuous:
             reasons.append("wrap_discontinuous")
             invalid = True
+        if obs.power_coverage_gap:
+            reasons.append("power_coverage_gap")
+            invalid = True
         if obs.high_switch_rate:
             reasons.append("high_switch_rate")
 
