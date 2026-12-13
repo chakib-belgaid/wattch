@@ -69,7 +69,8 @@ any other partial upload, fix forward with a new patch version.
 ## One-time setup
 
 Each registry needs credentials once. Until they exist, its job logs a
-warning and skips (PyPI fails instead, without affecting the others).
+warning and skips. The two trusted-publishing registries, PyPI and the
+VS Code Marketplace, fail instead, without affecting the others.
 
 ### crates.io
 
@@ -106,19 +107,23 @@ Environment name   pypi
 
 The first successful run creates the project.
 
-### VS Code Marketplace
+### VS Code Marketplace (trusted publishing, no token)
 
-1. Create a publisher whose ID matches `"publisher"` in
-   `editors/vscode-energy-tests/package.json` (currently `wattch`) at
-   https://marketplace.visualstudio.com/manage. If that ID is taken, change
-   `"publisher"` in `package.json`.
-2. Create an Azure DevOps personal access token with the **Marketplace →
-   Manage** scope and **All accessible organizations**.
-3. Add it as the repository secret `VSCE_PAT`.
+1. At https://marketplace.visualstudio.com/manage, use the publisher whose ID
+   matches `"publisher"` in `editors/vscode-energy-tests/package.json`
+   (currently `chakibbelgaid`).
+2. On that publisher's **Trusted Publishing** tab, **Create** a policy for
+   GitHub Actions: owner `chakib-belgaid`, repository `wattch`, workflow
+   `release.yml`.
+
+The job runs `vsce publish --oidc`: it trades the job's GitHub OIDC token for
+a Marketplace token valid for 15 minutes. Until the policy exists, this step
+fails without affecting the other registries.
 
 ### Open VSX (VSCodium, Cursor, Gitpod)
 
 1. Sign in at https://open-vsx.org with GitHub, sign the publisher agreement,
    and create an access token.
-2. Create the namespace once: `npx ovsx create-namespace wattch -p <token>`.
+2. Create the namespace once, named after the publisher:
+   `npx ovsx create-namespace chakibbelgaid -p <token>`.
 3. Add the token as the repository secret `OVSX_PAT`.

@@ -237,24 +237,27 @@ jobs:
     if: needs.version.outputs.prerelease != 'true'
     runs-on: ubuntu-latest
     environment: vscode-marketplace
+    permissions:
+      contents: read
+      # Marketplace trusted publishing: vsce trades this job's GitHub OIDC
+      # token for a short-lived Marketplace token, so no PAT is stored.
+      id-token: write
     env:
-      VSCE_PAT: ${{ secrets.VSCE_PAT }}
       OVSX_PAT: ${{ secrets.OVSX_PAT }}
     steps:
       - uses: actions/setup-node@v7
         with:
           node-version: 22
-          # This job holds publish tokens: never restore a shared cache here.
+          # This job holds publish credentials: never restore a shared cache here.
           package-manager-cache: false
       - uses: actions/download-artifact@v8
         with:
           name: dist-vscode
           path: dist
       - name: Visual Studio Marketplace
-        if: env.VSCE_PAT != ''
-        run: npx --yes @vscode/vsce@4.1.1 publish --skip-duplicate --packagePath dist/*.vsix
+        run: npx --yes @vscode/vsce@4.1.1 publish --oidc --skip-duplicate --packagePath dist/*.vsix
       - name: Open VSX
         if: env.OVSX_PAT != ''
         run: npx --yes ovsx@1.5.0 publish --skip-duplicate --packagePath dist/*.vsix
-      - if: env.VSCE_PAT == '' || env.OVSX_PAT == ''
-        run: echo "::warning::VSCE_PAT and/or OVSX_PAT is not set; that registry was skipped"
+      - if: env.OVSX_PAT == ''
+        run: echo "::warning::OVSX_PAT is not set; Open VSX was skipped"
