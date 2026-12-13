@@ -152,13 +152,15 @@ func (m *Meter) Start(ctx context.Context, tag string) error {
 		return errClientClosed()
 	}
 
+	// Keep the capture: closeClient clears m.run, and its failure is read after.
+	run := m.run
 	timer := time.NewTimer(m.cfg.firstSampleTimeout)
 	defer timer.Stop()
 	select {
 	case <-firstBatch:
-	case <-m.run.done:
+	case <-run.done:
 		m.closeClient()
-		return wattchErrorf("capture reader failed: %w", m.run.failure("the first raw batch"))
+		return wattchErrorf("capture reader failed: %w", run.failure("the first raw batch"))
 	case <-timer.C:
 		stopErr := m.stopLocked(context.WithoutCancel(ctx))
 		return errors.Join(wattchErrorf("no samples from daemon within %s", m.cfg.firstSampleTimeout), stopErr)

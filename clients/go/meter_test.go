@@ -319,3 +319,23 @@ func TestFunctionName(t *testing.T) {
 		t.Fatalf("nil function: %q", got)
 	}
 }
+
+func TestMeterStartReportsAReaderFailureBeforeTheFirstBatch(t *testing.T) {
+	path, done := startFakeDaemon(t, func(p *fakePeer) {
+		if !p.hello("0.4.0") {
+			return
+		}
+		if _, ok := p.start(false); !ok {
+			return
+		}
+		p.sendError(7, "sensor vanished")
+		p.expectEOF()
+	})
+	meter := NewMeter(WithSocketPath(path))
+	err := meter.Start(context.Background(), "start")
+	var daemonErr *DaemonError
+	if !errors.As(err, &daemonErr) || daemonErr.Code != 7 || daemonErr.Message != "sensor vanished" {
+		t.Fatalf("Start error = %v, want the daemon error", err)
+	}
+	waitDone(t, done) // the connection was closed
+}
