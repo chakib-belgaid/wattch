@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::process::Command;
+use std::time::{Duration, Instant};
 use wattch_cli::artifact::{
     inspect_run, read_json_sidecar, read_manifest, replay_events, replay_trace, write_json_sidecar,
     ArtifactError, JsonSidecar, RunWriter,
@@ -22,6 +23,7 @@ use wattch_protocol::messages::{
     RecordEventAck, StartCaptureAck,
 };
 use wattch_protocol::PROTOCOL_VERSION;
+use wattch_testd::scenario::{load_scenario, DeterministicBackend};
 
 struct RampBackend {
     descriptors: Vec<SourceDescriptor>,
@@ -782,4 +784,85 @@ fn low_level_session_rejects_event_ack_substitution() {
 
     server.join().unwrap();
     let _ = std::fs::remove_file(&socket_path);
+}
+
+#[test]
+fn cli_capture_milestone_only_interval_writes_inspectable_artifact() {
+    // Regression: `wattch capture --interval-ms 0` used to panic computing the
+    // expected periodic batch count. Milestone-only mode has no periodic
+    // batches: the daemon sends one opening batch and one closing batch.
+    let scenario_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/scenarios/laptop_cpu_gpu_nested.json");
+    let scenario = load_scenario(&scenario_path).unwrap();
+    let socket_path = std::env::temp_dir().join(format!(
+        "wattch-cli-test-milestone-capture-{}.sock",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&socket_path);
+    let daemon_scenario = scenario.clone();
+    let handle = wattch_daemon::spawn(
+        ServerConfig {
+            socket: SocketSource::Bind(socket_path.clone()),
+            identity: DaemonIdentity {
+                daemon_name: "wattch-testd".to_string(),
+                daemon_version: "integration".to_string(),
+                node_id: scenario.node_id.clone(),
+            },
+            peer_policy: PeerPolicy::with_grants(&[], &[]),
+            limits: Default::default(),
+        },
+        move || Box::new(DeterministicBackend::new(&daemon_scenario)),
+    )
+    .unwrap();
+    let out_root = temp_out("milestone-capture");
+
+    let started = Instant::now();
+    let capture = Command::new(env!("CARGO_BIN_EXE_wattch"))
+        .arg("capture")
+        .arg("--socket")
+        .arg(&socket_path)
+        .arg("--out")
+        .arg(&out_root)
+        .args(["--interval-ms", "0", "--duration-ms", "500"])
+        .args(["--run-id", "capture-milestone-only"])
+        .output()
+        .unwrap();
+    let elapsed = started.elapsed();
+    assert_eq!(
+        capture.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&capture.stderr)
+    );
+    // The capture deadline, not a batch count or the stop grace, ends it.
+    assert!(elapsed >= Duration::from_millis(500), "{elapsed:?}");
+    assert!(elapsed < Duration::from_secs(4), "{elapsed:?}");
+
+    let run_dir = out_root.join("capture-milestone-only");
+    let inspect = Command::new(env!("CARGO_BIN_EXE_wattch"))
+        .arg("inspect")
+        .arg("--run")
+        .arg(&run_dir)
+        .arg("--json")
+        .output()
+        .unwrap();
+    assert_eq!(
+        inspect.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&inspect.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&inspect.stdout).unwrap();
+    assert_eq!(report["run_id"], "capture-milestone-only");
+    assert_eq!(report["batches"], 2, "opening + closing batch only");
+    assert_eq!(report["unknown_source_samples"], 0);
+    let per_source = report["per_source"].as_object().unwrap();
+    assert_eq!(per_source.len(), scenario.sources.len());
+    for (source_id, stats) in per_source {
+        assert_eq!(stats["samples"], 2, "source {source_id}");
+        assert_eq!(stats["sequence_gaps"], 0, "source {source_id}");
+    }
+
+    let _ = std::fs::remove_dir_all(out_root);
+    handle.shutdown();
 }
