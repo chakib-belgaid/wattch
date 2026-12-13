@@ -158,6 +158,27 @@ class TestEnergyMeter:
         assert selected == ("powercap/intel-rapl/0/energy",)
 
 
+def test_child_only_capture_counts_the_child(fake_daemon):
+    # Capturing only DRAM must not pick the (uncaptured) package as the
+    # top-level domain and report 0 J.
+    from conftest import DRAM_DESCRIPTOR
+
+    meter = EnergyMeter(
+        socket_path=fake_daemon.socket_path,
+        interval_ms=5,
+        source_ids=[DRAM_DESCRIPTOR["local_source_id"]],
+    )
+    meter.start(tag="dram-only")
+    time.sleep(0.05)
+    meter.stop()
+    sample = meter.get_trace()[0]
+    assert set(sample.energy) == {"cpu/package/0/dram/energy"}
+    assert sample.energy["cpu/package/0/dram/energy"] > 0
+    assert sample.total_joules == pytest.approx(
+        sample.energy["cpu/package/0/dram/energy"]
+    )
+
+
 class TestDecoratorAndContext:
     def test_measure_energy_decorator_invokes_handler(self, fake_daemon):
         traces = []
