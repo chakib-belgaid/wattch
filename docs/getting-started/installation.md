@@ -4,16 +4,42 @@ sidebar_label: Installation
 description: Build the Wattch daemons and CLI from source, install the Python client, and deploy wattch-powerd on a Linux host.
 ---
 
-Wattch is built from source. There are no published binaries or PyPI release
-yet.
+Every tagged release ships prebuilt binaries, the `pywattch` Python package and
+the VS Code extension at the same version. You can also build everything from
+source.
+
+## Install a release
+
+| What | Command |
+| --- | --- |
+| Daemons + CLI | download from [GitHub Releases](https://github.com/chakib-belgaid/wattch/releases/latest), or `cargo install wattch-cli wattch-powerd wattch-testd wattch-mcp` |
+| Python client | `pip install pywattch` (add `[profiler]` for the energy profiler) |
+| VS Code extension | install "Wattch Energy & Impact" from the Marketplace or Open VSX, or the `.vsix` from the release page |
+
+Release archives exist for `x86_64-unknown-linux-gnu`,
+`aarch64-unknown-linux-gnu` (glibc 2.35 or newer) and `aarch64-apple-darwin`.
+Each holds `bin/`, the licenses and, on Linux, the systemd units in
+`systemd/`. Verify downloads against `SHA256SUMS` on the same page.
+
+```bash
+VERSION=0.5.0
+TARGET=x86_64-unknown-linux-gnu
+curl -LO "https://github.com/chakib-belgaid/wattch/releases/download/v$VERSION/wattch-$VERSION-$TARGET.tar.gz"
+tar -xzf "wattch-$VERSION-$TARGET.tar.gz"
+sudo install -m 755 "wattch-$VERSION-$TARGET"/bin/* /usr/local/bin/
+```
+
+The systemd steps below work the same with these binaries: use
+`wattch-$VERSION-$TARGET/systemd/` where they say `packaging/`, and skip the
+`install` of `wattch-powerd` you already did.
 
 ## Requirements
 
 | What | Needed for | Version |
 | --- | --- | --- |
-| Rust toolchain (stable) | daemons, CLI, MCP adapter | 1.78 or newer |
+| Rust toolchain (stable) | building the daemons, CLI and MCP adapter from source | 1.78 or newer |
 | Python | `pywattch`, profiler, energy tests, impact estimator | 3.10 or newer |
-| Node.js | VSCode extension only | 20 or newer |
+| Node.js | building the VSCode extension | 20 or newer (22 to package it) |
 | Linux with RAPL (Intel or AMD powercap) | real energy counters | Linux 5.8+ for perf RAPL |
 | macOS with `powermetrics` | Apple CPU/GPU/ANE estimates | root required |
 
@@ -21,7 +47,9 @@ You do **not** need hardware counters to try Wattch: the `synthetic` backend
 of `wattch-powerd` and the deterministic `wattch-testd` run anywhere, macOS
 included, without privileges.
 
-## Build the Rust workspace
+## Build from source
+
+### Build the Rust workspace
 
 ```bash
 git clone https://github.com/chakib-belgaid/wattch.git
@@ -55,7 +83,7 @@ wattch version
 wattch protocol 0.4.0
 ```
 
-## Install the Python client
+### Install the Python client
 
 `pywattch` lives in `clients/python`. Install it into a virtual environment:
 

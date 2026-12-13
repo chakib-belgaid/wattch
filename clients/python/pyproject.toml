@@ -12,15 +12,21 @@ license = { text = "MIT OR Apache-2.0" }
 authors = [{ name = "Mohammed Chakib Belgaid" }]
 keywords = ["energy", "rapl", "power", "profiling", "wattch"]
 classifiers = [
+  "Development Status :: 3 - Alpha",
   "Programming Language :: Python :: 3",
   "License :: OSI Approved :: MIT License",
   "License :: OSI Approved :: Apache Software License",
-  "Operating System :: POSIX",
+  "Operating System :: POSIX :: Linux",
+  "Operating System :: MacOS",
   "Topic :: System :: Monitoring",
 ]
 
 [project.urls]
+Homepage = "https://chakibbelgaid.com/wattch/"
+Documentation = "https://chakibbelgaid.com/wattch/"
 Repository = "https://github.com/chakib-belgaid/wattch"
+Issues = "https://github.com/chakib-belgaid/wattch/issues"
+Changelog = "https://github.com/chakib-belgaid/wattch/releases"
 
 [project.scripts]
 wattch-energytest = "pywattch.energytest.__main__:main"

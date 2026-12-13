@@ -1,6 +1,9 @@
 # Wattch
 
 [![CI](https://github.com/chakib-belgaid/wattch/actions/workflows/ci.yml/badge.svg)](https://github.com/chakib-belgaid/wattch/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/chakib-belgaid/wattch?sort=semver)](https://github.com/chakib-belgaid/wattch/releases/latest)
+[![crates.io](https://img.shields.io/crates/v/wattch-cli.svg)](https://crates.io/crates/wattch-cli)
+[![PyPI](https://img.shields.io/pypi/v/pywattch.svg)](https://pypi.org/project/pywattch/)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 [![Docs](https://img.shields.io/badge/docs-chakibbelgaid.com%2Fwattch-0b7a68.svg)](https://chakibbelgaid.com/wattch/)
 
@@ -24,7 +27,7 @@ What did this software version cause the system to do?
 
 That covers direct energy and runtime, and over time wakeups, C-state behaviour, scheduling effects, idle recovery, and AI-specific spans such as requests, tokens, tool calls and agent steps.
 
-> **Status: v0.4.2, active development.** Protocol v0.4.0 (with daemon-stamped events, milestone-only capture via `--interval-ms 0`, daemon-tracked RAPL `wrap_count`, and per-capture cgroup/C-state telemetry per ADR 0004), the `linux-rapl`, `linux-perf-rapl`, `apple-powermetrics`, Linux OS telemetry, and `synthetic` backends, the `wattch` CLI (`sources`, `capture`, `run`, `inspect`, `validate`), `wattch-mcp`, `pywattch`, and `wattch-impact` work end to end. APIs and the wire format may still change before v1.0.
+> **Status: v0.5.0, active development.** Protocol v0.4.0 (with daemon-stamped events, milestone-only capture via `--interval-ms 0`, daemon-tracked RAPL `wrap_count`, and per-capture cgroup/C-state telemetry per ADR 0004), the `linux-rapl`, `linux-perf-rapl`, `nvidia-nvml`, `apple-powermetrics`, Linux OS telemetry, and `synthetic` backends, the `wattch` CLI (`sources`, `capture`, `run`, `inspect`, `validate`), `wattch-mcp`, `pywattch`, and `wattch-impact` work end to end. APIs and the wire format may still change before v1.0.
 
 ## Why a daemon?
 
@@ -41,7 +44,31 @@ wattch-powerd                   wattch CLI
 
 Your code, your tests and your profiler never run as root.
 
-## Quick start
+## Install
+
+Every tagged release ships the same version of all four deliverables. Pick what you need:
+
+| What | Get it from | Command |
+| --- | --- | --- |
+| Daemons + CLI (`wattch-powerd`, `wattch`, `wattch-testd`, `wattch-mcp`) | [GitHub Releases](https://github.com/chakib-belgaid/wattch/releases/latest) | see below |
+| Same binaries, built locally | [crates.io](https://crates.io/crates/wattch-cli) | `cargo install wattch-cli wattch-powerd wattch-testd wattch-mcp` |
+| Python client, profiler, energy tests, `wattch-impact` | [PyPI](https://pypi.org/project/pywattch/) | `pip install pywattch` |
+| VSCode "Energy & Impact" extension | VS Code Marketplace / Open VSX, or the `.vsix` on the release page | `code --install-extension wattch-energy-tests-<version>.vsix` |
+
+Release archives exist for `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu` (glibc 2.35+) and `aarch64-apple-darwin`. Each holds `bin/`, the licenses, and on Linux the systemd units. `SHA256SUMS` covers every file on the release page.
+
+```bash
+VERSION=0.5.0
+TARGET=x86_64-unknown-linux-gnu
+curl -LO "https://github.com/chakib-belgaid/wattch/releases/download/v$VERSION/wattch-$VERSION-$TARGET.tar.gz"
+tar -xzf "wattch-$VERSION-$TARGET.tar.gz"
+sudo install -m 755 "wattch-$VERSION-$TARGET"/bin/* /usr/local/bin/
+wattch version
+```
+
+To run `wattch-powerd` as a systemd service with the units from `systemd/`, see [docs/powerd.md](docs/powerd.md).
+
+## Quick start (from source)
 
 Needs Rust 1.78+ (and Python 3.10+ for the Python client). Real energy data needs Linux with RAPL (Intel or AMD powercap); the synthetic backend runs anywhere, macOS included, without privileges.
 
@@ -119,15 +146,15 @@ cargo run -p wattch-testd -- --scenario examples/scenarios/laptop_cpu_gpu_nested
 
 **Raw evidence first.** Every sample belongs to a source descriptor that says what the value means (unit, counter vs. instant, hierarchy, wrap range). Traces are written as replayable artifacts, so analysis can be re-run later.
 
-**Protocol first.** Protocol v0.3.0 runs over local Unix sockets (binary frames, JSON payloads, daemon-stamped events, milestone-only capture with `interval_ms = 0`, sibling `wrap_count` tracking, and v0.1/v0.2 trace readability). Rules and invariants: [docs/protocol-v0.md](docs/protocol-v0.md); schema draft: [proto/wattch/v0/wattch.proto](proto/wattch/v0/wattch.proto); rationale: [docs/decisions/0001-protocol-first.md](docs/decisions/0001-protocol-first.md), [docs/decisions/0002-perf-rapl-and-fixed-point-unit.md](docs/decisions/0002-perf-rapl-and-fixed-point-unit.md), and [docs/decisions/0003-milestone-mode-and-wrap-count.md](docs/decisions/0003-milestone-mode-and-wrap-count.md).
+**Protocol first.** Protocol v0.4.0 runs over local Unix sockets (binary frames, JSON payloads, daemon-stamped events, milestone-only capture with `interval_ms = 0`, sibling `wrap_count` tracking, and v0.1/v0.2 trace readability). Rules and invariants: [docs/protocol-v0.md](docs/protocol-v0.md); schema draft: [proto/wattch/v0/wattch.proto](proto/wattch/v0/wattch.proto); rationale: [docs/decisions/0001-protocol-first.md](docs/decisions/0001-protocol-first.md), [docs/decisions/0002-perf-rapl-and-fixed-point-unit.md](docs/decisions/0002-perf-rapl-and-fixed-point-unit.md), and [docs/decisions/0003-milestone-mode-and-wrap-count.md](docs/decisions/0003-milestone-mode-and-wrap-count.md).
 
 ## Repository layout
 
 ```text
 crates/wattch-core       domain model: sources, units, evidence classes, samples, manifests, validation
-crates/wattch-protocol   frame envelope, typed v0.3.0 messages, v0.1/v0.2 trace decoding, stream helpers
+crates/wattch-protocol   frame envelope, typed v0.4.0 messages, v0.1/v0.2 trace decoding, stream helpers
 crates/wattch-daemon     shared daemon runtime: socket server, sessions, event reads, batching, peer checks
-crates/wattch-powerd     powermeter daemon: linux-rapl, linux-perf-rapl, apple-powermetrics, linux-os, synthetic
+crates/wattch-powerd     powermeter daemon: linux-rapl, linux-perf-rapl, nvidia-nvml, apple-powermetrics, linux-os, synthetic
 crates/wattch-testd      deterministic daemon serving scenario files
 crates/wattch-cli        `wattch` CLI: sources, capture, run, inspect, validate, version
 crates/wattch-mcp        unprivileged MCP stdio adapter for local coding agents (see docs/mcp.md)
@@ -135,6 +162,7 @@ crates/wattch-mcp        unprivileged MCP stdio adapter for local coding agents 
 clients/python           pywattch: client, pyJoules-style API, handlers, profiler, energy tests
 editors/vscode-energy-tests   VSCode extension
 packaging/               systemd service + socket units and RAPL fixture for wattch-powerd
+.github/workflows/       CI, docs site, and the release pipeline (release.yml)
 examples/                scenarios, demo energy tests, benchmark specs
 docs/                    protocol, daemon, MCP, energy tests, architecture, decisions
 ```
@@ -142,7 +170,7 @@ docs/                    protocol, daemon, MCP, energy tests, architecture, deci
 ## Not yet
 
 ```text
-GPU / NPU acquisition (NVML and others)
+GPU / NPU acquisition beyond NVIDIA (AMD, Intel, NPUs)
 PowerAPI / HWPC Sensor adapters
 impact estimator daemon (`wattch-impactd`) and benchmark statistics
 HTML reports, cluster coordination
@@ -167,6 +195,16 @@ cd editors/vscode-energy-tests && npm run build && npm test
 ```
 
 CI runs the Rust, Python and extension suites on every push to `main` and every pull request.
+
+### Releasing
+
+Bump the version in `Cargo.toml`, `clients/python/pyproject.toml`, `clients/python/pywattch/__init__.py`, `clients/python/pywattch/client.py` and `editors/vscode-energy-tests/package.json`, merge, then push a tag:
+
+```bash
+git tag v0.5.0 && git push origin v0.5.0
+```
+
+[`release.yml`](.github/workflows/release.yml) checks that all versions match the tag, builds the binaries, wheel, sdist and `.vsix`, creates the GitHub Release with `SHA256SUMS`, then publishes to crates.io, PyPI, the VS Code Marketplace and Open VSX. Running the workflow by hand builds everything without publishing. One-time registry setup: [docs/development/releasing.md](docs/development/releasing.md).
 
 ## License
 
