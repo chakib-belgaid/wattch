@@ -15,8 +15,9 @@ const config: Config = {
     v4: true,
   },
 
-  // GitHub Pages project site: https://chakib-belgaid.github.io/wattch/
-  url: 'https://chakib-belgaid.github.io',
+  // GitHub Pages project site, served on the account's custom domain
+  // (chakib-belgaid.github.io/wattch/ redirects here): https://chakibbelgaid.com/wattch/
+  url: 'https://chakibbelgaid.com',
   baseUrl: '/wattch/',
   organizationName: 'chakib-belgaid',
   projectName: 'wattch',

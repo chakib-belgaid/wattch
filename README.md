@@ -2,11 +2,11 @@
 
 [![CI](https://github.com/chakib-belgaid/wattch/actions/workflows/ci.yml/badge.svg)](https://github.com/chakib-belgaid/wattch/actions/workflows/ci.yml)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
-[![Docs](https://img.shields.io/badge/docs-chakib--belgaid.github.io%2Fwattch-0b7a68.svg)](https://chakib-belgaid.github.io/wattch/)
+[![Docs](https://img.shields.io/badge/docs-chakibbelgaid.com%2Fwattch-0b7a68.svg)](https://chakibbelgaid.com/wattch/)
 
 **Trace-first energy measurement for software and AI workloads.**
 
-Full documentation: **https://chakib-belgaid.github.io/wattch/** (sources in [`docs/`](docs/), site in [`website/`](website/)).
+Full documentation: **https://chakibbelgaid.com/wattch/** (sources in [`docs/`](docs/), site in [`website/`](website/)).
 
 Wattch reads hardware energy counters (RAPL today) through a small privileged daemon, streams raw, timestamped samples over a strict local protocol, and lets unprivileged tools — a CLI, a Python client, a profiler, energy tests — turn those traces into answers.
 
