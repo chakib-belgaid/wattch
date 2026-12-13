@@ -140,6 +140,7 @@ class EnergyProfiler:
         self._meter = EnergyMeter(socket_path=socket_path, interval_ms=interval_ms)
         self._root: FrameEnergy | None = None
         self._energy_by_domain: dict[str, float] = {}
+        self._total_joules = 0.0
         self._duration_s = 0.0
         self._started_at = 0.0
 
@@ -157,6 +158,10 @@ class EnergyProfiler:
         self._meter.stop()
 
         trace = self._meter.get_trace()
+        # Use the meter's own total: it sums only top-level cumulative
+        # domains, so nested RAPL children (core/dram under package) are
+        # not counted twice. `energy_by_domain` still reports every domain.
+        self._total_joules = trace.total_joules
         self._energy_by_domain = {}
         for sample in trace:
             for domain, joules in sample.energy.items():
@@ -188,7 +193,7 @@ class EnergyProfiler:
 
     @property
     def total_joules(self) -> float:
-        return sum(self._energy_by_domain.values())
+        return self._total_joules
 
     @property
     def energy_by_domain(self) -> dict[str, float]:
