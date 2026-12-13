@@ -70,6 +70,9 @@ class RunObservation:
     target_counters: dict[str, float] = field(default_factory=dict)
     wrap_discontinuous: bool = False
     high_switch_rate: bool = False
+    # True when interval power samples left part of a measured window uncovered, so its
+    # average power was extrapolated over time with no power evidence.
+    power_coverage_gap: bool = False
     observer_cost_w: float | None = None
     # False when `during_rest` could not have the target's own activity removed (no per-target
     # counters), i.e. the "rest" features still describe the whole system, target included.

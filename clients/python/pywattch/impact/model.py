@@ -21,9 +21,23 @@ from .schema import CalibrationPoint, ModelPrediction, RestFeatures
 # Identifies the predictor itself. Part of `model_digest`, so two records only share a digest
 # when the same algorithm ran on the same calibration points with the same parameters.
 # Change it whenever a change to this module can move a prediction.
-MODEL_ALGORITHM = "loess-ridge-huber-irls-3-logdist-mad"
+MODEL_ALGORITHM = "loess-ridge-huber-irls-3-logdist-mad-canon"
 _HUBER_DELTA_FLOOR_W = 0.75
 _DEFAULT_CPU_LOG_SCALE = 0.01
+
+
+def _point_order_key(
+    wake_s: float, cpu_frac: float | None, active_cpus: float | None, pkg_w: float
+) -> tuple[float, bool, float, bool, float, float]:
+    """Total order on calibration points; a missing optional feature sorts after any value."""
+    return (
+        wake_s,
+        cpu_frac is None,
+        0.0 if cpu_frac is None else cpu_frac,
+        active_cpus is None,
+        0.0 if active_cpus is None else active_cpus,
+        pkg_w,
+    )
 
 
 def _weighted_median(pairs: Sequence[tuple[float, float]]) -> float:
@@ -177,7 +191,11 @@ class LocalKnnBackgroundModel:
         self.use_active_cpus = self._requested_use_active_cpus and all(
             p.active_cpus is not None for p in points
         )
-        self._points = list(points)
+        # Canonical order: neighbour ties then break the same way whatever order the points
+        # came in, so the predictor depends only on the point set that `model_digest` hashes.
+        self._points = sorted(
+            points, key=lambda p: _point_order_key(p.wake_s, p.cpu_frac, p.active_cpus, p.pkg_w)
+        )
 
         raw_x = [
             _transform_raw(p.wake_s, p.cpu_frac, p.active_cpus, self.use_cpu_frac, self.use_active_cpus)
@@ -443,12 +461,15 @@ class LocalKnnBackgroundModel:
             "local_ridge": self.local_ridge,
             "points": sorted(
                 (
-                    round(p.wake_s, 6),
-                    None if p.cpu_frac is None else round(p.cpu_frac, 6),
-                    None if p.active_cpus is None else round(p.active_cpus, 6),
-                    round(p.pkg_w, 6),
-                )
-                for p in self._points
+                    (
+                        round(p.wake_s, 6),
+                        None if p.cpu_frac is None else round(p.cpu_frac, 6),
+                        None if p.active_cpus is None else round(p.active_cpus, 6),
+                        round(p.pkg_w, 6),
+                    )
+                    for p in self._points
+                ),
+                key=lambda t: _point_order_key(*t),
             ),
         }
         return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()[:16]

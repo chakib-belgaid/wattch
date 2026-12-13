@@ -1777,3 +1777,85 @@ def test_source_map_skips_nvidia_instant_gpu_power_on_cumulative_cpu_host():
     assert not smap.is_interval_power
     assert smap.gpu_power is None
     assert smap.required_static_source_ids() == [1]
+
+
+def _interval_power_smap():
+    from pywattch._messages import SourceDescriptor
+    from pywattch.impact.runner import SourceMap
+
+    cpu = SourceDescriptor(
+        local_source_id=1,
+        source_uid="apple-powermetrics://local/cpu/package/0/power",
+        node_id="local",
+        backend="apple-powermetrics",
+        kind="CPU_POWER",
+        unit="MILLIWATT",
+        temporality="INTERVAL_AVERAGE",
+        evidence_class="TOOL_DERIVED_ESTIMATE",
+        source_path="cpu/package/0/power",
+        clock_domain="monotonic",
+        sampling_mode="POLLING",
+        nominal_period_ns=500_000_000,
+    )
+    return SourceMap.from_sources([cpu])
+
+
+def test_interval_slice_reports_power_coverage_and_estimator_rejects_gaps():
+    from pywattch._messages import RawSample, RawSampleBatch
+    from pywattch.impact.runner import MIN_POWER_COVERAGE, extract_interval_slice_metrics
+
+    smap = _interval_power_smap()
+    frames = [
+        RawSampleBatch("r", "local", i, (RawSample(1, i, end_ns, 5000.0),))
+        for i, end_ns in enumerate(range(1_000_000_000, 11_500_000_000, 500_000_000))
+    ]
+
+    # Contiguous 500 ms frames cover [0.5 s, 10.5 s] completely.
+    full = extract_interval_slice_metrics(
+        frames, 500_000_000, 10_500_000_000, smap, os0=None, os1=None, subtract_target=False
+    )
+    assert full.power_coverage == pytest.approx(1.0)
+
+    # One 500 ms frame inside a 10 s window: 5 W is still its average, but 95 % of the
+    # window has no power evidence, so the slice reports it instead of hiding it.
+    partial = extract_interval_slice_metrics(
+        frames[:1], 500_000_000, 10_500_000_000, smap, os0=None, os1=None, subtract_target=False
+    )
+    assert partial.pkg_w == pytest.approx(5.0)
+    assert partial.power_coverage == pytest.approx(0.05)
+    assert partial.power_coverage < MIN_POWER_COVERAGE
+
+    est = ImpactEstimator(model=LocalKnnBackgroundModel(k=5).fit(_calibration_bank()))
+    rec = est.estimate(
+        RunObservation(
+            run_id="power-gap",
+            target_duration_s=10.0,
+            target_pkg_w=5.0,
+            during_rest=RestFeatures(wake_s=100.0, cpu_frac=0.1),
+            pre=BackgroundSlice(pkg_w=4.0, duration_s=5.0, rest=RestFeatures(wake_s=100.0, cpu_frac=0.1)),
+            power_coverage_gap=True,
+        )
+    )
+    assert rec.validity == ValidityStatus.INVALID
+    assert "power_coverage_gap" in rec.reasons
+
+
+def test_model_digest_tolerates_missing_optional_features():
+    # Same wake rate, one point without cpu_frac: sorting must not compare None with a number.
+    model = LocalKnnBackgroundModel().fit(
+        [CalibrationPoint(0.0, 5.0), CalibrationPoint(0.0, 6.0, cpu_frac=0.0)]
+    )
+    assert model.model_digest
+    assert model.use_cpu_frac is False
+
+
+def test_model_predictions_and_digest_ignore_calibration_point_order():
+    a = CalibrationPoint(wake_s=10.0, pkg_w=5.0, cpu_frac=0.1)
+    b = CalibrationPoint(wake_s=10.0, pkg_w=6.0, cpu_frac=0.1)
+    c = CalibrationPoint(wake_s=100.0, pkg_w=20.0, cpu_frac=0.5)
+    forward = LocalKnnBackgroundModel(k=1).fit([a, b, c])
+    backward = LocalKnnBackgroundModel(k=1).fit([c, b, a])
+
+    assert forward.model_digest == backward.model_digest
+    query = RestFeatures(wake_s=10.0, cpu_frac=0.1)
+    assert forward.predict(query).predicted_w == backward.predict(query).predicted_w
