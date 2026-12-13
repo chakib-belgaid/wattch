@@ -54,6 +54,10 @@ python -m pywattch.energytest discover --root examples/energy-tests
 python -m pywattch.energytest run --root examples/energy-tests --json
 ```
 
+The runner auto-discovers only the `wattch-powerd.sock` paths. With
+`wattch-testd`, pass its socket explicitly, for example
+`--socket "$XDG_RUNTIME_DIR/wattch/wattch-testd.sock"`.
+
 The runner exits non-zero when anything failed, errored, or blew its
 budget, so it drops into CI as-is.
 
@@ -71,6 +75,6 @@ budget, so it drops into CI as-is.
 ## VSCode
 
 The `editors/vscode-energy-tests` extension shows discovered tests in an
-**Energy Tests** activity-bar view and renders the runner report in an
-**Energy Tests** tab: status, wall time, total joules, per-domain joules,
-budget verdict. See `editors/vscode-energy-tests/README.md`.
+**Energy Tests** activity-bar view and renders the runner report in a
+**Wattch Energy Tests** tab: status, wall time, total joules, per-domain
+joules, budget verdict. See [VSCode extension](guides/vscode-extension.md).
