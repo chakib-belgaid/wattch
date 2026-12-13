@@ -133,9 +133,9 @@ sudo ./target/release/wattch-powerd --backend apple-powermetrics
 ```
 
 These are CPU/GPU/ANE values derived by Apple's tool, not hardware energy
-counters; their descriptors say so through their evidence class. macOS has no
-`SO_PEERCRED`, so restrict access through the socket's directory and file
-permissions.
+counters; their descriptors say so through their evidence class
+(`TOOL_DERIVED_ESTIMATE`). The same peer policy applies on macOS, checked with
+`getpeereid`.
 
 ## Optional: the VSCode extension
 

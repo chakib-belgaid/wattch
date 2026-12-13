@@ -368,8 +368,7 @@ values, and validation rejects a later descriptor that changes either one.
 
 ## Sample format
 
-Protocol v0.2 leaves the compact `RawSample` unchanged. A raw sample contains
-only:
+A raw sample contains only:
 
 ```text
 source_id
@@ -377,6 +376,12 @@ sequence_no
 monotonic_ns
 value
 ```
+
+Since protocol 0.3.0 a sample may also carry two optional sibling fields,
+`wrap_count` and `wrap_discontinuous`, beside the untouched raw `value` (see
+the milestone and wrap tracking notes under "Wire format" above). Both are
+omitted when absent, so a sample from a backend without wrap tracking keeps
+exactly the four fields above.
 
 No repeated strings.
 No units.
