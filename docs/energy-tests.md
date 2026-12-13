@@ -61,6 +61,16 @@ The runner auto-discovers only the `wattch-powerd.sock` paths. With
 The runner exits non-zero when anything failed, errored, or blew its
 budget, so it drops into CI as-is.
 
+```mermaid
+flowchart LR
+  F["energy_test_*.py<br/>*_energy_test.py"] -- discover --> T["each test<br/>× repeat"]
+  T -- "EnergyMeter<br/>(daemon socket)" --> M["joules per run<br/>(top-level domains)"]
+  M -- median --> V{"raised? over<br/>budget_joules?"}
+  V --> R["JSON report<br/>exit code"]
+  R --> CI["CI"]
+  R --> VS["VS Code<br/>Energy Tests tab"]
+```
+
 ## Measurement semantics (be honest about them)
 
 - Energy comes from cumulative hardware counters read by the daemon at the
@@ -78,3 +88,8 @@ The `editors/vscode-energy-tests` extension shows discovered tests in an
 **Energy Tests** activity-bar view and renders the runner report in a
 **Wattch Energy Tests** tab: status, wall time, total joules, per-domain
 joules, budget verdict. See [VSCode extension](guides/vscode-extension.md).
+
+![VS Code with the Energy Tests view listing three passed tests and the Wattch Energy Tests tab showing time, total energy and per-domain joules](./assets/screenshots/vscode-energy-tests.light.png#gh-light-mode-only)
+![VS Code with the Energy Tests view listing three passed tests and the Wattch Energy Tests tab showing time, total energy and per-domain joules](./assets/screenshots/vscode-energy-tests.dark.png#gh-dark-mode-only)
+
+*The demo tests from `examples/energy-tests`, run against `wattch-powerd --backend synthetic`.*
