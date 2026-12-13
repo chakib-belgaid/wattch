@@ -24,3 +24,4 @@ wattch-protocol.workspace = true
 
 [dev-dependencies]
 wattch-daemon.workspace = true
+wattch-testd = { path = "../wattch-testd" }
