@@ -488,7 +488,9 @@ export class WattchClient {
     });
     const timer = setTimeout(wake, durationMs);
     try {
-      await woken;
+      // close() does not call onError, so also wake when the socket closes;
+      // stopCapture then reports why the capture ended.
+      await Promise.race([woken, this.socketClosed]);
     } finally {
       clearTimeout(timer);
     }

@@ -20,8 +20,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Predicate;
@@ -491,21 +490,42 @@ public final class WattchClient implements AutoCloseable {
         long maxBatches = expectedBatches + CAPTURE_BATCH_SLACK;
         long hardLimit = maxBatches + CAPTURE_BATCH_SLACK;
         List<RawSampleBatch> batches = new ArrayList<>();
-        CountDownLatch enough = new CountDownLatch(1);
+        AtomicBoolean enough = new AtomicBoolean();
         startCapture(runId, options, CaptureListener.ofRawBatches(batch -> {
             batches.add(batch);
-            if (batches.size() >= maxBatches) {
-                enough.countDown();
+            if (batches.size() >= maxBatches && !enough.getAndSet(true)) {
+                lock.lock();
+                try {
+                    changed.signalAll();
+                } finally {
+                    lock.unlock();
+                }
             }
             if (batches.size() > hardLimit) {
                 throw new WattchProtocolException("daemon exceeded capture batch limit " + hardLimit);
             }
         }));
+        // Wait on the connection's own condition, not a private latch: a reader
+        // failure or close() signals it too, and ends the capture at once.
+        long deadline = System.nanoTime() + duration.toNanos();
         boolean interrupted = false;
+        lock.lock();
         try {
-            enough.await(duration.toNanos(), TimeUnit.NANOSECONDS);
-        } catch (InterruptedException e) {
-            interrupted = true;
+            while (!enough.get()) {
+                throwIfUnusableLocked();
+                long remaining = deadline - System.nanoTime();
+                if (remaining <= 0) {
+                    break;
+                }
+                try {
+                    changed.awaitNanos(remaining);
+                } catch (InterruptedException e) {
+                    interrupted = true;
+                    break;
+                }
+            }
+        } finally {
+            lock.unlock();
         }
         try {
             stopCapture(runId);

@@ -136,6 +136,40 @@ class FakeDaemonTest {
     }
 
     @Test
+    void captureReturnsPromptlyWhenTheReaderFails() throws Exception {
+        try (FakeDaemon daemon = new FakeDaemon(FakeDaemon.Behavior.BAD_BATCH);
+                WattchClient client = WattchClient.connect(daemon.socketPath)) {
+            long started = System.nanoTime();
+            WattchProtocolException e = assertThrows(WattchProtocolException.class,
+                    () -> client.capture(Duration.ofSeconds(3), CaptureOptions.everyMillis(5)));
+            assertEquals("sample references unaccepted source id 99", e.getMessage());
+            assertTrue(System.nanoTime() - started < TimeUnit.SECONDS.toNanos(1),
+                    "capture waited out its duration after the reader failed");
+        }
+    }
+
+    @Test
+    void closeFromAnotherThreadEndsACapture() throws Exception {
+        try (FakeDaemon daemon = new FakeDaemon(); WattchClient client = WattchClient.connect(daemon.socketPath)) {
+            Thread closer = new Thread(() -> {
+                try {
+                    Thread.sleep(100);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                client.close();
+            });
+            long started = System.nanoTime();
+            closer.start();
+            assertThrows(WattchConnectionException.class,
+                    () -> client.capture(Duration.ofSeconds(3), CaptureOptions.everyMillis(5)));
+            assertTrue(System.nanoTime() - started < TimeUnit.SECONDS.toNanos(1),
+                    "capture waited out its duration after close()");
+            closer.join();
+        }
+    }
+
+    @Test
     void listenerExceptionEndsTheCapture() throws Exception {
         try (FakeDaemon daemon = new FakeDaemon(); WattchClient client = WattchClient.connect(daemon.socketPath)) {
             IllegalStateException boom = new IllegalStateException("boom");

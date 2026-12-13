@@ -227,6 +227,21 @@ describe("capture", () => {
     assert.ok(second.every((batch) => batch.samples.every((sample) => sample.sourceId === 1)));
   });
 
+  test("close() during capture() ends it at once", async () => {
+    const client = await connect(await fake());
+    const started = performance.now();
+    // Settle-capturing at once, so the early rejection is never unhandled.
+    const outcome = client.capture(3000, { intervalMs: 5 }).then(
+      () => null,
+      (error: unknown) => error,
+    );
+    await sleep(50);
+    await client.close();
+    const error = await outcome;
+    assert.ok(errorOf(WattchConnectionError, /closed/)(error), `unexpected outcome: ${String(error)}`);
+    assert.ok(performance.now() - started < 1000, "capture() waited out its duration after close()");
+  });
+
   test("without a callback, batches are buffered for takeRawBatches and stopCapture", async () => {
     const daemon = await fake();
     const client = await connect(daemon);
