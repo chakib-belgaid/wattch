@@ -1,0 +1,117 @@
+---
+title: What is Wattch?
+sidebar_label: Introduction
+description: Wattch reads hardware energy counters through a small privileged daemon and streams raw, timestamped samples to unprivileged tools.
+slug: /intro
+---
+
+**Wattch is trace-first energy measurement for software and AI workloads.**
+
+It reads hardware energy counters (RAPL today, Apple `powermetrics` on macOS)
+through one small privileged daemon, streams raw, timestamped samples over a
+strict local protocol, and lets unprivileged tools — a CLI, a Python client, a
+profiler, energy tests, a coding-agent adapter — turn those traces into
+answers.
+
+The question it is built around is not only:
+
+```text
+How much energy did this program consume?
+```
+
+but:
+
+```text
+What did this software version cause the system to do?
+```
+
+That covers direct energy and runtime, and over time wakeups, C-state
+behaviour, scheduling effects, idle recovery, and AI-specific spans such as
+requests, tokens, tool calls and agent steps.
+
+:::info Status
+Wattch **0.4.0**, wire protocol **v0.4**, active development. The backends
+(`linux-rapl`, `linux-perf-rapl`, `apple-powermetrics`, Linux OS telemetry,
+`synthetic`), the `wattch` CLI, `wattch-mcp`, and `pywattch` work end to end.
+APIs and the wire format may still change before v1.0.
+:::
+
+## Why a daemon?
+
+On modern Linux, reading RAPL energy counters needs elevated privileges,
+because fine-grained energy readings are a documented side channel
+(PLATYPUS, CVE-2020-8694). Wattch keeps that privilege in one place:
+
+```text
+privileged                      unprivileged
+──────────                      ────────────
+wattch-powerd                   wattch CLI
+  reads RAPL counters    ──▶    pywattch (pyJoules-style API)
+  timestamps + batches          energy profiler (pyinstrument)
+  serves a Unix socket          energy tests + VSCode extension
+                                wattch-mcp (coding agents)
+```
+
+Your code, your tests and your profiler never run as root. The socket
+permissions and a kernel-verified peer-credential check decide who may read
+the counters. See [Running wattch-powerd](./powerd.md#privilege-model).
+
+## Three rules that shape everything
+
+**The daemon stays dumb.** It lists sources, describes them, reads raw values,
+timestamps, sequences, batches and streams them. It does not aggregate CPU and
+GPU, subtract idle baselines, compute joules per token, compare versions or
+score impact. Interpretation belongs to clients and offline layers.
+
+**Raw evidence first.** Every sample belongs to a source descriptor that says
+what the value means: unit, counter or instant value, hierarchy, wrap range,
+evidence class. Traces are written as replayable artifacts, so analysis can be
+re-run later. See [Sources and samples](./concepts/sources-and-samples.md).
+
+**Protocol first.** A versioned, binary-framed protocol over local Unix
+sockets is the boundary between acquisition and everything else. See
+[Protocol v0](./protocol-v0.md) and
+[ADR 0001](./decisions/0001-protocol-first.md).
+
+## What is in the box
+
+| Component | Role |
+| --- | --- |
+| `wattch-powerd` | Privileged acquisition daemon: `linux-rapl`, `linux-perf-rapl`, `apple-powermetrics`, Linux OS telemetry, `synthetic`. |
+| `wattch-testd` | Deterministic daemon that serves scripted scenarios over the same protocol. |
+| `wattch` | CLI: `sources`, `capture`, `run`, `inspect`, `validate`, `version`. |
+| `wattch-mcp` | Unprivileged MCP stdio adapter for local coding agents. |
+| `pywattch` | Python client: low-level client, pyJoules-style meter, handlers, profiler, energy tests, impact estimator. |
+| VSCode Energy Tests | Editor view over `pywattch` energy tests. |
+
+The [architecture page](./concepts/architecture.md) shows how they fit
+together.
+
+## Where to go next
+
+- New here: [Installation](./getting-started/installation.md), then the
+  [Quick start](./getting-started/quick-start.md).
+- Measuring Python code: [Python client](./guides/python-client.md) and
+  [Energy tests](./energy-tests.md).
+- Deploying on a Linux host with RAPL: [Running wattch-powerd](./powerd.md).
+- Building on the protocol: [Protocol v0](./protocol-v0.md) and the
+  [CLI reference](./reference/cli.md).
+
+## What Wattch is not (yet)
+
+```text
+GPU / NPU acquisition (NVML and others)
+PowerAPI / HWPC Sensor adapters
+an impact-estimator daemon (wattch-impactd) and benchmark statistics
+HTML reports, cluster coordination, web dashboards
+```
+
+These are kept out of the privileged daemon on purpose, and some are planned
+as separate unprivileged layers.
+
+## Lineage
+
+Wattch is by the author of [pyRAPL](https://github.com/powerapi-ng/pyRAPL) and
+[pyJoules](https://github.com/powerapi-ng/pyJoules). It moves privileged
+measurement into one core so that tools like pyJoules and JouleHunter can sit
+on top as unprivileged clients.

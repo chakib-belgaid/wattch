@@ -359,8 +359,7 @@ The preprocessor or benchmark layer may later interpret relationships.
 For research, an offline `MeasurementBoundary` binds one primary source or an
 explicitly disjoint source set to exact descriptor semantics and required
 topology. The declaration is stored in trial metadata, not sent to the daemon:
-it constrains interpretation without making acquisition policy-aware. See
-[Daemon-Based System Energy Impact Study](energy-impact-study.md).
+it constrains interpretation without making acquisition policy-aware.
 
 An explicitly disjoint set is not inferred from sibling topology. Each primary
 descriptor must carry a shared `wattch.disjoint_group` label and a unique
@@ -369,8 +368,7 @@ values, and validation rejects a later descriptor that changes either one.
 
 ## Sample format
 
-Protocol v0.2 leaves the compact `RawSample` unchanged. A raw sample contains
-only:
+A raw sample contains only:
 
 ```text
 source_id
@@ -378,6 +376,12 @@ sequence_no
 monotonic_ns
 value
 ```
+
+Since protocol 0.3.0 a sample may also carry two optional sibling fields,
+`wrap_count` and `wrap_discontinuous`, beside the untouched raw `value` (see
+the milestone and wrap tracking notes under "Wire format" above). Both are
+omitted when absent, so a sample from a backend without wrap tracking keeps
+exactly the four fields above.
 
 No repeated strings.
 No units.
