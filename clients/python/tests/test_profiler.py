@@ -2,6 +2,7 @@ import time
 
 import pytest
 
+from conftest import DRAM_DESCRIPTOR, MICROJOULE_DESCRIPTOR, FakeDaemon
 from pywattch.profiler import (
     EnergyProfiler,
     FrameEnergy,
@@ -96,3 +97,51 @@ class TestEnergyProfilerIntegration:
         assert report["attribution"] == "time_share_estimate"
         assert report["total_joules"] == pytest.approx(ep.total_joules)
         assert report["root"]["children"], "expected at least one profiled frame"
+
+    def test_nested_rapl_children_are_not_double_counted(self):
+        # Package with core and DRAM children: the children's energy is
+        # already inside the package counter.
+        core = {
+            **MICROJOULE_DESCRIPTOR,
+            "local_source_id": 3,
+            "source_uid": "fake://fake-node/cpu/package/0/core/energy",
+            "kind": "CPU_CORE_ENERGY",
+            "source_path": "cpu/package/0/core/energy",
+            "parent_source_uid": MICROJOULE_DESCRIPTOR["source_uid"],
+        }
+
+        def value_fn(tick: int):
+            return [
+                (1, {"type": "i64", "value": 10_000 + 1_000 * tick}),
+                (2, {"type": "i64", "value": 5_000 + 200 * tick}),
+                (3, {"type": "i64", "value": 7_000 + 600 * tick}),
+            ]
+
+        daemon = FakeDaemon(
+            descriptors=[MICROJOULE_DESCRIPTOR, DRAM_DESCRIPTOR, core],
+            value_fn=value_fn,
+        )
+        try:
+            with EnergyProfiler(daemon.socket_path, interval_ms=5) as ep:
+                busy_wait(0.08)
+        finally:
+            daemon.close()
+
+        by_domain = ep.energy_by_domain
+        # Raw per-domain information keeps every domain.
+        assert set(by_domain) == {
+            "cpu/package/0/energy",
+            "cpu/package/0/core/energy",
+            "cpu/package/0/dram/energy",
+        }
+        package = by_domain["cpu/package/0/energy"]
+        assert package > 0
+        assert by_domain["cpu/package/0/core/energy"] > 0
+        assert by_domain["cpu/package/0/dram/energy"] > 0
+
+        # The total follows the meter's top-level-domain rule.
+        assert ep.total_joules == pytest.approx(ep._meter.get_trace().total_joules)
+        assert ep.total_joules == pytest.approx(package)
+        assert ep.total_joules < sum(by_domain.values())
+        assert ep.root.total_joules == pytest.approx(package)
+        assert ep.to_dict()["total_joules"] == pytest.approx(package)

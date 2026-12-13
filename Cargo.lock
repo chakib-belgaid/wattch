@@ -884,6 +884,7 @@ dependencies = [
  "wattch-core",
  "wattch-daemon",
  "wattch-protocol",
+ "wattch-testd",
 ]
 
 [[package]]
