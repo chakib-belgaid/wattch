@@ -5,7 +5,8 @@ description: How this Docusaurus site is built from the repository's docs folder
 ---
 
 This site is built with [Docusaurus](https://docusaurus.io/) and published to
-GitHub Pages at <https://chakib-belgaid.github.io/wattch/>.
+GitHub Pages at <https://chakibbelgaid.com/wattch/> (the account's custom
+domain; <https://chakib-belgaid.github.io/wattch/> redirects there).
 
 ## How it is laid out
 
@@ -113,7 +114,8 @@ One-time repository setting, done by a maintainer: **Settings → Pages → Buil
 and deployment → Source: GitHub Actions.** Without it the deploy job fails
 with a "Pages not enabled" error; the build job is unaffected.
 
-The site is configured as a GitHub Pages *project* site
-(`url: https://chakib-belgaid.github.io`, `baseUrl: /wattch/`). If the
-repository is renamed or moved to a custom domain, update `url` and `baseUrl`
-in `website/docusaurus.config.ts`.
+The site is a GitHub Pages *project* site served under the account's custom
+domain (`url: https://chakibbelgaid.com`, `baseUrl: /wattch/`). If the
+repository is renamed or the domain changes, update `url` and `baseUrl` in
+`website/docusaurus.config.ts`. A wrong `url` does not break the site; it
+breaks canonical links and `sitemap.xml`.
