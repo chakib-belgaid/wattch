@@ -497,9 +497,15 @@ class EnergyMeter:
                     )
 
     def _build_trace(self) -> EnergyTrace:
-        top_level_domains = _select_top_level_cumulative_domains(
-            list(self._sources.values())
-        )
+        # Pick top-level domains among the captured sources only: a parent
+        # the caller did not request must not hide its captured children.
+        # An empty or missing source list captures every source.
+        captured = [
+            descriptor
+            for source_id, descriptor in self._sources.items()
+            if not self.source_ids or source_id in self.source_ids
+        ]
+        top_level_domains = _select_top_level_cumulative_domains(captured)
         samples: list[EnergySample] = []
         for begin, end in zip(self._markers, self._markers[1:]):
             energy: dict[str, float] = {}

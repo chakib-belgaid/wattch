@@ -2,7 +2,7 @@
 
 `wattch-powerd` is the Wattch powermeter daemon. It is the privileged side of
 the acquisition boundary: it reads protected energy and power sources and
-exposes Wattch protocol v0.3 on a local Unix socket. Clients (the `wattch` CLI,
+exposes Wattch protocol v0.4 on a local Unix socket. Clients (the `wattch` CLI,
 `pywattch`, the VSCode Energy Tests extension) stay unprivileged.
 
 The daemon is intentionally dumb: it lists sources, reads raw counter or tool
@@ -165,9 +165,6 @@ beside RAPL does not make it part of the energy sum.
   assert those labels, so the default is separate outcomes.
 - No current backend supports the phrase "whole-machine electrical energy."
 
-See [Daemon-Based System Energy Impact Study](energy-impact-study.md) for the
-boundary contract, calibration protocol, and permitted claim language.
-
 ## Socket path
 
 `--socket` overrides everything below. When omitted, a daemon chooses a bind
@@ -257,10 +254,11 @@ with systemd `User=wattch`, `AmbientCapabilities=CAP_PERFMON`, and
 `CapabilityBoundingSet=CAP_PERFMON`. Socket permissions and peer-policy grants
 still apply. Hardened kernels or LSM policies may deny counter opening.
 
-Apple `powermetrics` also requires root. On macOS, where this implementation
-does not have Linux `SO_PEERCRED`, run replication on a controlled host and
-restrict the socket through its directory and file permissions; the daemon
-logs that kernel peer credentials are unavailable.
+Apple `powermetrics` also requires root. On macOS the daemon checks peer
+credentials with `getpeereid` (uid and effective gid) and `LOCAL_PEERPID`
+(pid), the macOS counterparts of Linux `SO_PEERCRED`; the same peer policy
+applies. Still restrict the socket through its directory and file
+permissions, and run replication on a controlled host.
 
 The socket is not left to inherited/default permissions:
 
@@ -300,7 +298,7 @@ accept() time, before any protocol traffic:
   user is the reliable mechanism, since `--allow-gid <gid>` only matches
   when the peer's effective gid is that group (e.g. it is their primary
   group, or they ran `newgrp`).
-- **Non-Linux builds** (development only; RAPL is Linux-only) have no
+- **Other platforms** (neither Linux nor macOS; development only) have no
   credential facility: the daemon allows all peers and logs a warning at
   startup. Production deployments are Linux.
 
@@ -403,6 +401,7 @@ runtime    a zone that becomes unreadable is skipped for that tick and
            emitted only when powermetrics publishes a fresh generation
 access     a peer that fails the credential check gets Error code 6
            (ACCESS_DENIED) and is disconnected; the event is logged at warn
-shutdown   SIGINT/SIGTERM terminate the process; the next start cleans the
-           stale socket
+shutdown   SIGINT/SIGTERM stop the accept loop and remove the socket file
+           the daemon bound (an activated systemd socket is left to its
+           unit); after a crash, the next start cleans the stale socket
 ```
