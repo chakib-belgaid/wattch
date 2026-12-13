@@ -581,7 +581,18 @@ impl Drop for CaptureSession<'_> {
     }
 }
 
+/// Raw batches a milestone-only capture (`interval_ms == 0`) produces when no
+/// events are recorded: the opening batch on start and the closing batch on
+/// `StopCapture` (docs/protocol-v0.md, "Milestone-only capture").
+const MILESTONE_BATCH_COUNT: u64 = 2;
+
+/// Raw batches a timed capture expects. Milestone-only mode has no periodic
+/// batches, so its count does not depend on `duration`; the capture deadline,
+/// not the batch count, ends it.
 fn expected_batch_count(duration: Duration, interval_ms: u64) -> u64 {
+    if interval_ms == 0 {
+        return MILESTONE_BATCH_COUNT;
+    }
     let duration_ns = duration.as_nanos();
     let interval_ns = u128::from(interval_ms) * 1_000_000;
     let count = duration_ns.saturating_add(interval_ns - 1) / interval_ns;
@@ -787,5 +798,30 @@ mod version_tests {
         ));
         assert!(!client_timeout(&error));
         sender.join().unwrap();
+    }
+}
+
+#[cfg(test)]
+mod batch_count_tests {
+    use super::{expected_batch_count, MILESTONE_BATCH_COUNT};
+    use std::time::Duration;
+
+    #[test]
+    fn milestone_only_interval_expects_opening_and_closing_batches() {
+        // Regression: interval_ms == 0 used to underflow `interval_ns - 1`.
+        for duration_ms in [0, 1, 500, 60_000] {
+            assert_eq!(
+                expected_batch_count(Duration::from_millis(duration_ms), 0),
+                MILESTONE_BATCH_COUNT
+            );
+        }
+    }
+
+    #[test]
+    fn periodic_interval_rounds_up_and_expects_at_least_one_batch() {
+        assert_eq!(expected_batch_count(Duration::from_millis(60), 10), 6);
+        assert_eq!(expected_batch_count(Duration::from_millis(61), 10), 7);
+        assert_eq!(expected_batch_count(Duration::ZERO, 10), 1);
+        assert_eq!(expected_batch_count(Duration::MAX, 1), u64::MAX);
     }
 }
