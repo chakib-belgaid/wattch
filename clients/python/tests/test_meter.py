@@ -179,6 +179,21 @@ def test_child_only_capture_counts_the_child(fake_daemon):
     )
 
 
+def test_empty_source_list_captures_and_totals_every_source(fake_daemon):
+    # source_ids=[] means "all sources" for the daemon; the total must
+    # still follow the top-level-domain rule instead of reporting 0 J.
+    meter = EnergyMeter(
+        socket_path=fake_daemon.socket_path, interval_ms=5, source_ids=[]
+    )
+    meter.start(tag="all")
+    time.sleep(0.05)
+    meter.stop()
+    sample = meter.get_trace()[0]
+    package = sample.energy["cpu/package/0/energy"]
+    assert package > 0
+    assert sample.total_joules == pytest.approx(package)
+
+
 class TestDecoratorAndContext:
     def test_measure_energy_decorator_invokes_handler(self, fake_daemon):
         traces = []
