@@ -66,6 +66,22 @@ synthetic    Deterministic laptop-like topology (package/core/dram counters
              local development, CI, and client testing.
 ```
 
+```mermaid
+flowchart TD
+  A["--backend auto"] --> M{macOS?}
+  M -- yes --> PM["apple-powermetrics"]
+  M -- no --> R{"powercap RAPL<br/>readable?"}
+  R -- yes --> LR["linux-rapl"]
+  R -- no --> P{"perf power PMU<br/>usable?"}
+  P -- yes --> LP["linux-perf-rapl"]
+  P -- no --> N{"NVIDIA GPU, and<br/>not --nvidia off?"}
+  N -- yes --> NV["nvidia-nvml"]
+  N -- no --> S["synthetic"]
+  LR --> C{"--nvidia auto|on and<br/>a readable NVIDIA GPU?"}
+  LP --> C
+  C -- yes --> CN["also compose nvidia-nvml<br/>on the same daemon clock"]
+```
+
 Backend selection is `--backend auto|linux-perf-rapl|linux-rapl|nvidia-nvml|apple-powermetrics|synthetic`.
 `auto` chooses `apple-powermetrics` on macOS. On Linux it currently tries
 `linux-rapl`, then `linux-perf-rapl`, then `nvidia-nvml` (unless `--nvidia off`),

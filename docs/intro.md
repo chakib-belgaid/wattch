@@ -30,9 +30,10 @@ behaviour, scheduling effects, idle recovery, and AI-specific spans such as
 requests, tokens, tool calls and agent steps.
 
 :::info Status
-Wattch **0.4.0**, wire protocol **v0.4**, active development. The backends
-(`linux-rapl`, `linux-perf-rapl`, `apple-powermetrics`, Linux OS telemetry,
-`synthetic`), the `wattch` CLI, `wattch-mcp`, and `pywattch` work end to end.
+Wattch **0.5.0**, wire protocol **v0.4**, active development. The backends
+(`linux-rapl`, `linux-perf-rapl`, `nvidia-nvml`, `apple-powermetrics`, Linux OS
+telemetry, `synthetic`), the `wattch` CLI, `wattch-mcp`, and `pywattch` work
+end to end.
 APIs and the wire format may still change before v1.0.
 :::
 
@@ -42,14 +43,22 @@ On modern Linux, reading RAPL energy counters needs elevated privileges,
 because fine-grained energy readings are a documented side channel
 (PLATYPUS, CVE-2020-8694). Wattch keeps that privilege in one place:
 
-```text
-privileged                      unprivileged
-──────────                      ────────────
-wattch-powerd                   wattch CLI
-  reads RAPL counters    ──▶    pywattch (pyJoules-style API)
-  timestamps + batches          energy profiler (pyinstrument)
-  serves a Unix socket          energy tests + VSCode extension
-                                wattch-mcp (coding agents)
+```mermaid
+flowchart LR
+  HW[("RAPL · perf · NVML<br/>powermetrics")] --> D
+  subgraph priv["privileged: root or CAP_PERFMON"]
+    D["wattch-powerd<br/>reads counters, timestamps,<br/>batches, serves a socket"]
+  end
+  subgraph unpriv["unprivileged: your user"]
+    CLI["wattch CLI"]
+    PY["pywattch<br/>meter · profiler · energy tests"]
+    MCP["wattch-mcp<br/>coding agents"]
+    VS["VS Code extension"]
+  end
+  D -- "Unix socket +<br/>peer-credential check" --> CLI
+  D --> PY
+  D --> MCP
+  PY --> VS
 ```
 
 Your code, your tests and your profiler never run as root. The socket
@@ -100,7 +109,7 @@ together.
 ## What Wattch is not (yet)
 
 ```text
-GPU / NPU acquisition (NVML and others)
+GPU / NPU acquisition beyond NVIDIA (AMD, Intel, NPUs)
 PowerAPI / HWPC Sensor adapters
 an impact-estimator daemon (wattch-impactd) and benchmark statistics
 HTML reports, cluster coordination, web dashboards
