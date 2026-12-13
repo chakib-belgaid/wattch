@@ -84,20 +84,21 @@ tree. Saved as `app.py` and run against the synthetic daemon (synthetic
 values, not a real measurement), the example above prints:
 
 ```text
-Energy profile: 10.8826 J over 0.498 s (attribution: time_share_estimate, not a per-function measurement)
-  cpu/package/0/core/energy: 3.4684 J
-  cpu/package/0/dram/energy: 0.9119 J
-  cpu/package/0/energy: 6.5023 J
+Energy profile: 6.2253 J over 0.484 s (attribution: time_share_estimate, not a per-function measurement)
+  cpu/package/0/core/energy: 3.3155 J
+  cpu/package/0/dram/energy: 0.8731 J
+  cpu/package/0/energy: 6.2253 J
 
-   10.8826 J 100.0%  <module>  (app.py:1)
-   10.8826 J 100.0%    main  (app.py:19)
-    6.3906 J  58.7%      compute  (app.py:12)
-    2.2974 J  21.1%      parse  (app.py:5)
-    2.1946 J  20.2%      sleep  (<built-in>:0)
+    6.2253 J 100.0%  <module>  (app.py:1)
+    6.2253 J 100.0%    main  (app.py:19)
+    3.5257 J  56.6%      compute  (app.py:12)
+    1.4096 J  22.6%      parse  (app.py:5)
+    1.2900 J  20.7%      sleep  (<built-in>:0)
 ```
 
 The header gives the total, the profiled wall-clock time and the joules of each
-domain. Each tree line gives the joules attributed to the frame and its
+domain. The total counts only top-level domains: the core and DRAM zones are
+children of the package zone, so here the total equals the package zone. Each tree line gives the joules attributed to the frame and its
 callees, the share of the root, the function and its `file:line`. Children are
 sorted by joules; frames below `min_fraction` of the root's joules are hidden.
 
@@ -105,21 +106,21 @@ sorted by joules; frames below `min_fraction` of the root's joules are hidden.
 
 ```json
 {
-  "total_joules": 10.882606,
-  "duration_s": 0.4978168809999488,
+  "total_joules": 6.22535,
+  "duration_s": 0.484314028,
   "energy_by_domain": {
-    "cpu/package/0/energy": 6.502294999999999,
-    "cpu/package/0/core/energy": 3.468438,
-    "cpu/package/0/dram/energy": 0.9118729999999999
+    "cpu/package/0/energy": 6.22535,
+    "cpu/package/0/core/energy": 3.315539,
+    "cpu/package/0/dram/energy": 0.873103
   },
   "attribution": "time_share_estimate",
   "root": {
     "function": "<module>",
     "location": "app.py:1",
-    "time_s": 0.4974338730000909,
+    "time_s": 0.48390500099999656,
     "self_time_s": 0.0,
     "self_joules": 0.0,
-    "total_joules": 10.882606,
+    "total_joules": 6.225349999999999,
     "children": ["... same keys, recursively ..."]
   }
 }
@@ -134,9 +135,11 @@ has finished. If pyinstrument recorded no samples, the root is a single
 
 1. `start()` starts the meter (one phase, tagged `profile`), then pyinstrument.
    `stop()` stops pyinstrument, then the meter.
-2. The energy total is the sum of the meter's `energy` entries over every
-   cumulative energy domain the daemon reported. How the meter turns counters
-   into joules is described in [Python client](./python-client.md).
+2. The energy total is the meter trace's `total_joules`. It sums only
+   top-level cumulative domains, so nested child zones (RAPL core and DRAM
+   under package) are not counted twice. `energy_by_domain` still lists every
+   cumulative domain. How the meter turns counters into joules and picks
+   top-level domains is described in [Python client](./python-client.md).
 3. With `E` the total and `T` the root frame's time, every frame gets
    `total_joules = E * time_s / T` and `self_joules = E * self_time_s / T`.
 
@@ -150,19 +153,9 @@ without a daemon.
 Read the per-function numbers as "this share of the run's time, priced at the
 run's average power". The following limits follow from how the profiler works.
 
-:::warning
-**Nested domains are summed.** `EnergyProfiler.total_joules` adds every
-cumulative energy domain, including nested RAPL child zones. It does not use
-the `top_level_domains` selection of `EnergyMeter`. In the example above the
-profiler reports 10.88 J: the package zone (6.50 J) plus its core and DRAM
-child zones, where `EnergyTrace.total_joules` would count only the package
-zone. Use `energy_by_domain` to pick the domain your claim is about, and do
-not compare the profiler total with `EnergyMeter` totals.
-:::
-
 - **Time share is a model.** Energy is attributed by wall time on the stack,
   not by what the code did. A frame that sleeps or waits for I/O gets the same
-  joules per second as a hot loop: `time.sleep(0.1)` above received 20.2% of
+  joules per second as a hot loop: `time.sleep(0.1)` above received 20.7% of
   the energy.
 - **The measured energy is not your process's energy.** An energy domain such
   as a RAPL package covers the whole hardware domain. Other processes, other
@@ -176,10 +169,12 @@ not compare the profiler total with `EnergyMeter` totals.
   `interval_ms`, and with periodic sampling its `stop()` waits for one fresh
   sample. An empty `with EnergyProfiler():` block still reports energy while
   its profiled time is close to zero. For short runs this overhead dominates.
-- **Only cumulative energy counters count.** Instant power estimates
-  (`estimated_energy`) are not included, and the meter ignores
-  `INTERVAL_AVERAGE` sources such as `apple-powermetrics`. A daemon with no
-  cumulative energy counter yields a total of 0 J.
+- **The total follows the meter's rule.** Cumulative energy counters are
+  used when the daemon has any. A daemon with only instant power falls back
+  to the integrated estimates (`estimated_energy`); `energy_by_domain` is then
+  empty. Measured and estimated joules are never added together. The meter
+  ignores `INTERVAL_AVERAGE` sources such as `apple-powermetrics`, so a daemon
+  with only those yields 0 J.
 - **The tree is pyinstrument's raw tree.** The profiler converts
   `Session.root_frame()` directly, without pyinstrument's renderer processors.
   A tight loop that calls a built-in can show many sibling rows for the same
