@@ -175,6 +175,13 @@ The event must also pass the protocol's `RecordEvent` checks (non-empty ids, siz
 | Delayed marker | `record_events` | `quality_faults.json` event `target-spawn-delayed` |
 | Phase changes, jumps | `piecewise_linear` | `causal_*.json` |
 
+The same faults, as the dry run prints them:
+
+![Five small charts, one per source of quality_faults.json: a counter wrap, a two-tick trace gap, a source that stops after tick 5, timestamps drifting 100 microseconds per tick, and a 0/100 W signal that sampling every second tick sees as constant 0](../assets/figures/quality-faults.light.svg#gh-light-mode-only)
+![Five small charts, one per source of quality_faults.json: a counter wrap, a two-tick trace gap, a source that stops after tick 5, timestamps drifting 100 microseconds per tick, and a 0/100 W signal that sampling every second tick sees as constant 0](../assets/figures/quality-faults.dark.svg#gh-dark-mode-only)
+
+*Byte-for-byte deterministic: `wattch-testd --dry-run --scenario examples/scenarios/quality_faults.json`.*
+
 ## A minimal scenario
 
 This file was loaded with `--dry-run`, served live, and captured with `wattch capture`. It has a wrapping energy counter and a GPU power source with one gap:

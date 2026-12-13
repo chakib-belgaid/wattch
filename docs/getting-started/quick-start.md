@@ -100,6 +100,15 @@ id   samples    first_seq    last_seq     gaps     span_ms
 `inspect` replays the trace from disk. It reports per-source sample counts,
 sequence ranges, and gaps; it does not need the daemon.
 
+What such a capture contains, plotted: the daemon sends the raw cumulative
+counter (top); watts appear only when a client divides counter deltas by time
+(bottom).
+
+![Raw cumulative package counter rising over a 2 second synthetic capture, and the power per 100 ms window that a client derives for package, core, DRAM and GPU](../assets/figures/capture-power.light.svg#gh-light-mode-only)
+![Raw cumulative package counter rising over a 2 second synthetic capture, and the power per 100 ms window that a client derives for package, core, DRAM and GPU](../assets/figures/capture-power.dark.svg#gh-dark-mode-only)
+
+*Synthetic backend, seed 7. Regenerate with `docs/assets/figures/generate.py`.*
+
 ## 5. Measure a command
 
 `wattch run` captures one command into a run artifact, with lifecycle events
