@@ -8,14 +8,18 @@ This walkthrough uses the `synthetic` backend so it works on any machine
 without privileges. Every command and output below was run against Wattch
 0.4.0. Swap in a real backend later; nothing else changes.
 
-It assumes you have built the workspace (see [Installation](./installation.md))
-and are in the repository root.
+It assumes you are in the repository root and have built the workspace as in
+[Installation](./installation.md), which puts the binaries in `target/release/`:
+
+```bash
+cargo build --workspace --release
+```
 
 ## 1. Start a daemon
 
 ```bash
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-$(mktemp -d)}"
-./target/debug/wattch-powerd --backend synthetic &
+./target/release/wattch-powerd --backend synthetic &
 ```
 
 The daemon binds `$XDG_RUNTIME_DIR/wattch/wattch-powerd.sock`. Clients probe
@@ -31,7 +35,7 @@ several daemons side by side, give each one an explicit path with
 ## 2. List sources
 
 ```bash
-./target/debug/wattch sources
+./target/release/wattch sources
 ```
 
 ```text
@@ -59,7 +63,7 @@ explains every field.
 ## 3. Capture a raw trace
 
 ```bash
-./target/debug/wattch capture --out runs --duration-ms 2000 --run-id demo-1
+./target/release/wattch capture --out runs --duration-ms 2000 --run-id demo-1
 ```
 
 ```text
@@ -81,7 +85,7 @@ See [Run artifacts](../concepts/run-artifacts.md) for the exact formats.
 ## 4. Inspect it offline
 
 ```bash
-./target/debug/wattch inspect --run runs/demo-1
+./target/release/wattch inspect --run runs/demo-1
 ```
 
 ```text
@@ -102,7 +106,7 @@ sequence ranges, and gaps; it does not need the daemon.
 around it. No shell is inserted, so `--` is required:
 
 ```bash
-./target/debug/wattch run --out runs --run-id sleep-1 --label case=demo --json -- sleep 0.5
+./target/release/wattch run --out runs --run-id sleep-1 --label case=demo --json -- sleep 0.5
 ```
 
 ```json
