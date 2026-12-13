@@ -6,6 +6,7 @@
 pub mod cgroup;
 pub mod composite;
 pub mod linux_os;
+pub mod nvidia_nvml;
 pub mod perf_rapl;
 pub mod powermetrics;
 pub mod rapl;

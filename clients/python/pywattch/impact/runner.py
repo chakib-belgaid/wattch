@@ -167,8 +167,31 @@ class SourceMap:
         if pkg is None:
             raise RuntimeError("daemon advertised no CPU_PACKAGE_ENERGY or CPU_POWER source")
 
-        gpu_p = next((s for s in sources if s.kind == "GPU_POWER"), None)
-        ane_p = next((s for s in sources if s.kind == "ANE_POWER"), None)
+        is_interval_power = pkg.temporality != "CUMULATIVE"
+        gpu_p = (
+            next(
+                (
+                    s
+                    for s in sources
+                    if s.kind == "GPU_POWER" and s.temporality == "INTERVAL_AVERAGE"
+                ),
+                None,
+            )
+            if is_interval_power
+            else None
+        )
+        ane_p = (
+            next(
+                (
+                    s
+                    for s in sources
+                    if s.kind == "ANE_POWER" and s.temporality == "INTERVAL_AVERAGE"
+                ),
+                None,
+            )
+            if is_interval_power
+            else None
+        )
         elapsed = next(
             (s for s in sources if s.unit == "NANOSECOND" and "elapsed" in s.source_path),
             None,

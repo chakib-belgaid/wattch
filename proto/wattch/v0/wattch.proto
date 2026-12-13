@@ -42,6 +42,7 @@ enum Unit {
   MILLIWATT = 10;
   // Exact fixed-point joules: value * 2^-32 J.
   JOULE_2_NEG_32 = 11;
+  MILLIJOULE = 12;
 }
 
 enum SamplingMode {
@@ -74,6 +75,7 @@ enum SourceKind {
   BENCHMARK_EVENT = 15;
   AI_SPAN_EVENT = 16;
   OTHER = 17;
+  GPU_ENERGY = 18;
 }
 
 message SourceDescriptor {
@@ -86,7 +88,7 @@ message SourceDescriptor {
   // Node identity. Local-only runs can use "local".
   string node_id = 3;
 
-  // Backend name: deterministic, linux-rapl, linux-perf-rapl, apple-powermetrics, linux-os, synthetic, etc.
+  // Backend name: deterministic, linux-rapl, linux-perf-rapl, nvidia-nvml, apple-powermetrics, linux-os, synthetic, etc.
   string backend = 4;
 
   // Semantic kind matching crates/wattch-core/src/model.rs `SourceKind`.
