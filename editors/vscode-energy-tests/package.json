@@ -7,7 +7,7 @@
   "license": "(MIT OR Apache-2.0)",
   "repository": {
     "type": "git",
-    "url": "https://github.com/chakib-belgaid/wattch-core"
+    "url": "https://github.com/chakib-belgaid/wattch"
   },
   "engines": {
     "vscode": "^1.85.0"
@@ -160,6 +160,7 @@
     }
   },
   "scripts": {
+    "vscode:prepublish": "npm run build",
     "build": "tsc",
     "watch": "tsc -w",
     "test": "tsc && node --test out/test/*.test.js"
