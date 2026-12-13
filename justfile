@@ -25,3 +25,10 @@ lint:
 
 fmt:
     cargo fmt --all
+
+# Documentation site (Docusaurus, Node 20+). Live preview at http://localhost:3000/wattch/
+docs:
+    cd website && npm ci && npm start
+
+docs-build:
+    cd website && npm ci && npm run typecheck && npm run build
