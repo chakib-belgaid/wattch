@@ -316,8 +316,8 @@ together. `EnergyTrace.total_joules` sums the samples' totals.
 RAPL zones are nested: core and DRAM zones name the package zone as their
 `parent_source_uid`. `top_level_domains` therefore keeps only:
 
-1. cumulative energy sources whose parent is not itself a cumulative energy
-   source of the daemon;
+1. captured cumulative energy sources whose parent is not itself a captured
+   cumulative energy source;
 2. of those, the `intel-rapl` zones when both `intel-rapl` and
    `intel-rapl-mmio` (label `driver_namespace`) are present;
 3. `CPU_PACKAGE_ENERGY` zones when a `PLATFORM_ENERGY` (psys) zone is also
@@ -338,13 +338,10 @@ child zone is physically part of its parent's counter depends on the hardware,
 and the meter does not decide that. If your claim needs a different set of
 domains, sum `sample.energy` yourself.
 
-:::warning
-`top_level_domains` is computed from every source the daemon advertises, not
-from `source_ids`. If you capture a child zone without its parent (for
-example `EnergyMeter(source_ids=[3])` for DRAM on the synthetic daemon), its
-joules appear in `energy` but `total_joules` is 0. Read `sample.energy`
-directly in that case.
-:::
+Only captured sources take part in the selection. If `source_ids` names a
+child zone without its parent, the child zone is top-level and counts toward
+`total_joules`. `source_ids=None` and `source_ids=[]` both capture every
+source.
 
 ## Handlers
 
