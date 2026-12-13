@@ -75,6 +75,6 @@ budget, so it drops into CI as-is.
 ## VSCode
 
 The `editors/vscode-energy-tests` extension shows discovered tests in an
-**Energy Tests** activity-bar view and renders the runner report in an
-**Energy Tests** tab: status, wall time, total joules, per-domain joules,
-budget verdict. See `editors/vscode-energy-tests/README.md`.
+**Energy Tests** activity-bar view and renders the runner report in a
+**Wattch Energy Tests** tab: status, wall time, total joules, per-domain
+joules, budget verdict. See [VSCode extension](guides/vscode-extension.md).
