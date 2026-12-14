@@ -27,7 +27,7 @@ Each holds `bin/`, `LICENSE` and, on Linux, the systemd units in
 `systemd/`. Verify downloads against `SHA256SUMS` on the same page.
 
 ```bash
-VERSION=0.5.1
+VERSION=0.5.3
 TARGET=x86_64-unknown-linux-gnu
 curl -LO "https://github.com/chakib-belgaid/wattch/releases/download/v$VERSION/wattch-$VERSION-$TARGET.tar.gz"
 tar -xzf "wattch-$VERSION-$TARGET.tar.gz"
