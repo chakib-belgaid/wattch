@@ -6,7 +6,7 @@
 
   <groupId>io.github.chakib-belgaid</groupId>
   <artifactId>wattch-client</artifactId>
-  <version>0.5.1</version>
+  <version>0.5.3</version>
   <packaging>jar</packaging>
 
   <name>wattch-client</name>
