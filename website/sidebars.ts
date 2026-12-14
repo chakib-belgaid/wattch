@@ -30,6 +30,7 @@ const sidebars: SidebarsConfig = {
       items: [
         {type: 'doc', id: 'powerd', label: 'Running wattch-powerd'},
         'guides/python-client',
+        'guides/other-clients',
         {type: 'doc', id: 'energy-tests', label: 'Energy tests'},
         'guides/vscode-extension',
         'guides/profiler',

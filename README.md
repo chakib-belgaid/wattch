@@ -160,6 +160,9 @@ crates/wattch-cli        `wattch` CLI: sources, capture, run, inspect, validate,
 crates/wattch-mcp        unprivileged MCP stdio adapter for local coding agents (see docs/mcp.md)
 
 clients/python           pywattch: client, pyJoules-style API, handlers, profiler, energy tests
+clients/java             Java client: meter, handlers, Energy.measure/wrap, EnergyContext
+clients/javascript       Node.js client (wattch-client): meter, handlers, measureEnergy, withEnergyContext
+clients/go               Go client: meter, handlers, Measure/MeasureValue/Wrap
 editors/vscode-energy-tests   VSCode extension
 packaging/               systemd service + socket units and RAPL fixture for wattch-powerd
 .github/workflows/       CI, docs site, and the release pipeline (release.yml)
@@ -183,7 +186,7 @@ Wattch is by the author of [pyRAPL](https://github.com/powerapi-ng/pyRAPL) and [
 ## Development
 
 ```bash
-just --list        # build, test, test-rust, test-python, test-ext, lint, fmt
+just --list        # build, test, test-rust, test-python, test-java, test-js, test-go, test-ext, lint, fmt
 ```
 
 Full verification gate:
@@ -192,9 +195,10 @@ Full verification gate:
 cargo fmt --all && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
 clients/python/.venv/bin/python -m pytest clients/python/tests
 cd editors/vscode-energy-tests && npm run build && npm test
+just test-java test-js test-go   # Java, JavaScript and Go clients
 ```
 
-CI runs the Rust, Python and extension suites on every push to `main` and every pull request.
+CI runs the Rust, Python, Java, JavaScript, Go and extension suites on every push to `main` and every pull request.
 
 ### Releasing
 

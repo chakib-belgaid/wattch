@@ -6,7 +6,7 @@ default:
 build:
     cargo build --workspace
 
-test: test-rust test-python test-ext
+test: test-rust test-python test-java test-js test-go test-ext
 
 test-rust:
     cargo test --workspace
@@ -15,6 +15,18 @@ test-rust:
 test-python:
     cargo build -p wattch-testd
     clients/python/.venv/bin/python -m pytest clients/python/tests
+
+test-java:
+    cargo build -p wattch-testd
+    cd clients/java && mvn -q verify
+
+test-js:
+    cargo build -p wattch-testd
+    cd clients/javascript && npm ci && npm test
+
+test-go:
+    cargo build -p wattch-testd
+    cd clients/go && test -z "$(gofmt -l .)" && go vet ./... && go test -race ./...
 
 test-ext:
     cd editors/vscode-energy-tests && npm test
