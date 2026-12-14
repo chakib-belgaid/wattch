@@ -214,11 +214,17 @@ export class WattchClient {
   private onEventBatch: ((batch: EventBatch) => void) | null = null;
   private onError: ((error: Error) => void) | null = null;
 
-  private constructor(socket: net.Socket, socketPath: string, options: ConnectOptions) {
+  /** Options are validated by connect(), before the socket exists: nothing here may throw. */
+  private constructor(
+    socket: net.Socket,
+    socketPath: string,
+    controlTimeoutMs: number,
+    stopGraceMs: number,
+  ) {
     this.socket = socket;
     this.socketPath = socketPath;
-    this.controlTimeoutMs = positiveMs(options.controlTimeoutMs, CONTROL_TIMEOUT_MS, "controlTimeoutMs");
-    this.stopGraceMs = positiveMs(options.stopGraceMs, STOP_GRACE_MS, "stopGraceMs");
+    this.controlTimeoutMs = controlTimeoutMs;
+    this.stopGraceMs = stopGraceMs;
     this.socketClosed = new Promise((resolve) => socket.once("close", () => resolve()));
     socket.on("data", (chunk: Buffer) => this.onData(chunk));
     socket.on("error", (error: Error) =>
@@ -234,6 +240,8 @@ export class WattchClient {
       CONTROL_TIMEOUT_MS,
       "connectTimeoutMs",
     );
+    const controlTimeoutMs = positiveMs(options.controlTimeoutMs, CONTROL_TIMEOUT_MS, "controlTimeoutMs");
+    const stopGraceMs = positiveMs(options.stopGraceMs, STOP_GRACE_MS, "stopGraceMs");
     // When the caller relies on the default, remember the candidates so a
     // connection failure can report every path probed.
     let candidates: string[] | null = null;
@@ -250,7 +258,7 @@ export class WattchClient {
       if (candidates !== null) detail += ` (auto-detected; tried ${candidates.join(", ")})`;
       throw new WattchConnectionError(`${detail}: ${(error as Error).message}`, { cause: error });
     }
-    const client = new WattchClient(socket, socketPath, options);
+    const client = new WattchClient(socket, socketPath, controlTimeoutMs, stopGraceMs);
     try {
       await client.handshake(options.clientName ?? "jswattch");
     } catch (error) {

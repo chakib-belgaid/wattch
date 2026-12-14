@@ -2,6 +2,7 @@
 
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import net from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -452,5 +453,27 @@ describe("failures close the connection", () => {
     const client = await connect(await fake());
     await client[Symbol.asyncDispose]();
     await assert.rejects(client.capture(10), WattchError);
+  });
+});
+
+describe("connect options", () => {
+  test("invalid timeouts are rejected before a socket is opened", async () => {
+    const socketPath = path.join(tmpdir(), `wattch-js-options-${process.pid}-${Date.now()}.sock`);
+    let accepted = 0;
+    const server = net.createServer((socket) => {
+      accepted += 1;
+      socket.destroy();
+    });
+    await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+    try {
+      for (const options of [{ controlTimeoutMs: 0 }, { stopGraceMs: Number.NaN }]) {
+        await assert.rejects(WattchClient.connect({ socketPath, ...options }), RangeError);
+      }
+      await sleep(20);
+      assert.equal(accepted, 0, "connect() opened a socket it then could not close");
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      rmSync(socketPath, { force: true });
+    }
   });
 });
