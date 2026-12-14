@@ -4,6 +4,9 @@
 [![Release](https://img.shields.io/github/v/release/chakib-belgaid/wattch?sort=semver)](https://github.com/chakib-belgaid/wattch/releases/latest)
 [![crates.io](https://img.shields.io/crates/v/wattch-cli.svg)](https://crates.io/crates/wattch-cli)
 [![PyPI](https://img.shields.io/pypi/v/pywattch.svg)](https://pypi.org/project/pywattch/)
+[![npm](https://img.shields.io/npm/v/wattch-client.svg)](https://www.npmjs.com/package/wattch-client)
+[![Maven Central](https://img.shields.io/maven-central/v/io.github.chakib-belgaid/wattch-client.svg)](https://central.sonatype.com/artifact/io.github.chakib-belgaid/wattch-client)
+[![Go Reference](https://pkg.go.dev/badge/github.com/chakib-belgaid/wattch/clients/go.svg)](https://pkg.go.dev/github.com/chakib-belgaid/wattch/clients/go)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Docs](https://img.shields.io/badge/docs-chakibbelgaid.com%2Fwattch-0b7a68.svg)](https://chakibbelgaid.com/wattch/)
 
@@ -27,7 +30,7 @@ What did this software version cause the system to do?
 
 That covers direct energy and runtime, and over time wakeups, C-state behaviour, scheduling effects, idle recovery, and AI-specific spans such as requests, tokens, tool calls and agent steps.
 
-> **Status: v0.5.1, active development.** Protocol v0.4.0 (with daemon-stamped events, milestone-only capture via `--interval-ms 0`, daemon-tracked RAPL `wrap_count`, and per-capture cgroup/C-state telemetry per ADR 0004), the `linux-rapl`, `linux-perf-rapl`, `nvidia-nvml`, `apple-powermetrics`, Linux OS telemetry, and `synthetic` backends, the `wattch` CLI (`sources`, `capture`, `run`, `inspect`, `validate`), `wattch-mcp`, `pywattch`, and `wattch-impact` work end to end. APIs and the wire format may still change before v1.0.
+> **Status: v0.5.1, active development.** Protocol v0.4.0 (with daemon-stamped events, milestone-only capture via `--interval-ms 0`, daemon-tracked RAPL `wrap_count`, and per-capture cgroup/C-state telemetry per ADR 0004), the `linux-rapl`, `linux-perf-rapl`, `nvidia-nvml`, `apple-powermetrics`, Linux OS telemetry, and `synthetic` backends, the `wattch` CLI (`sources`, `capture`, `run`, `inspect`, `validate`), `wattch-mcp`, `pywattch`, `wattch-impact`, and the Java, JavaScript and Go clients work end to end. APIs and the wire format may still change before v1.0.
 
 ## Why a daemon?
 

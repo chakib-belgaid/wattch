@@ -1,5 +1,8 @@
 # wattch-client
 
+[![npm](https://img.shields.io/npm/v/wattch-client.svg)](https://www.npmjs.com/package/wattch-client)
+[![Docs](https://img.shields.io/badge/docs-other%20clients-0b7a68.svg)](https://chakibbelgaid.com/wattch/docs/guides/other-clients)
+
 Energy measurement for Node.js, backed by a Wattch daemon. This is the
 JavaScript/TypeScript port of the Python client (`pywattch`). It keeps the
 same concepts (meter, wrapped function, context, handlers) and the same
@@ -7,6 +10,11 @@ protocol semantics, and reads energy through the Wattch protocol socket
 instead of touching RAPL files, so Node code never needs elevated privileges.
 
 ESM only, Node >= 22, no runtime dependencies, TypeScript types included.
+Released to npm with every Wattch version tag:
+
+```bash
+npm install wattch-client
+```
 
 ```js
 import {

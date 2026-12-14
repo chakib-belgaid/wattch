@@ -1,7 +1,7 @@
 ---
 title: Releasing
 sidebar_label: Releasing
-description: How a tag becomes a GitHub Release, crates on crates.io, a wheel on PyPI and a VS Code extension, and the one-time registry setup.
+description: How a tag becomes a GitHub Release, crates on crates.io, a wheel on PyPI, the Java, JavaScript and Go clients, and a VS Code extension, and the one-time registry setup.
 ---
 
 A release is one git tag, `vX.Y.Z`. Pushing it runs
@@ -14,18 +14,22 @@ which ships every deliverable at the same version.
 version check ──┬── binaries (linux x86_64, linux aarch64, macOS arm64)
                 ├── Python sdist + wheel (twine check --strict)
                 ├── VS Code .vsix (npm test, vsce package)
+                ├── Java jar + sources + javadoc (mvn -P release verify)
+                ├── JavaScript tarball (npm test, npm pack)
+                ├── Go module (gofmt, go vet, go test)
                 └── crates dry run (cargo publish --workspace --dry-run)
                          │
                  GitHub Release (all files + SHA256SUMS)
                          │
-        ┌────────────────┼──────────────────┐
-   crates.io           PyPI        VS Code Marketplace + Open VSX
+   ┌──────────┬──────────┼──────────┬──────────────┬─────────────────┐
+crates.io    PyPI       npm    Maven Central   Go module tag   VS Code Marketplace
+                                              clients/go/vX.Y.Z   + Open VSX
 ```
 
 - The **version check** fails the run unless the tag and every version string
   agree (list below).
 - Nothing is published until **all** builds pass.
-- The three registry jobs are independent. If one fails or has no
+- The registry jobs are independent. If one fails or has no
   credentials, the others still publish.
 - A tag with a `-` (`v0.6.0-rc.1`) is marked as a pre-release on GitHub and
   is not sent to the VS Code registries, which reject semver pre-releases.
@@ -35,7 +39,7 @@ version check ──┬── binaries (linux x86_64, linux aarch64, macOS arm64
 
 ## Cutting a release
 
-1. Bump the version in these five places (they must be identical):
+1. Bump the version in these places (they must be identical):
 
    ```text
    Cargo.toml                                [workspace.package] version
@@ -43,6 +47,13 @@ version check ──┬── binaries (linux x86_64, linux aarch64, macOS arm64
    clients/python/pywattch/__init__.py       __version__
    clients/python/pywattch/client.py         __version__
    editors/vscode-energy-tests/package.json  "version"
+   clients/java/pom.xml                      <version>
+   clients/java/.../WattchClient.java        CLIENT_VERSION
+   clients/javascript/package.json           "version" (npm version X.Y.Z
+                                              --no-git-tag-version also
+                                              updates package-lock.json)
+   clients/javascript/src/client.ts          CLIENT_VERSION
+   clients/go/client.go                      Version
    ```
 
    If the minor version changes (0.5 → 0.6), also update the `version = "0.5.0"`
@@ -69,8 +80,9 @@ any other partial upload, fix forward with a new patch version.
 ## One-time setup
 
 Each registry needs credentials once. Until they exist, its job logs a
-warning and skips. The two trusted-publishing registries, PyPI and the
-VS Code Marketplace, fail instead, without affecting the others.
+warning and skips. The trusted-publishing registries (PyPI, the VS Code
+Marketplace, and npm without an `NPM_TOKEN`) fail instead, without affecting
+the others.
 
 ### crates.io
 
@@ -127,3 +139,51 @@ fails without affecting the other registries.
 2. Create the namespace once, named after the publisher:
    `npx ovsx create-namespace chakibbelgaid -p <token>`.
 3. Add the token as the repository secret `OVSX_PAT`.
+
+### npm
+
+The first publish needs a token, because npm only lets you set up trusted
+publishing on a package that exists.
+
+1. On npmjs.com, **Access Tokens → Generate New Token → Granular Access
+   Token** with read and write access to packages, and add it as the
+   repository secret `NPM_TOKEN`.
+2. After the first release, open the `wattch-client` package's
+   **Settings → Trusted Publisher**, choose GitHub Actions, and enter owner
+   `chakib-belgaid`, repository `wattch`, workflow `release.yml`, environment
+   `npm`. You can then delete the `NPM_TOKEN` secret: npm 11.5+ publishes
+   through the job's OIDC token, with provenance.
+
+A tag with a `-` is published under the `next` dist-tag, so `npm install
+wattch-client` keeps resolving to the latest stable release.
+
+### Maven Central
+
+1. Sign in at https://central.sonatype.com with GitHub. The namespace
+   `io.github.chakib-belgaid` is verified automatically for that account.
+2. **View Account → Generate User Token**, and add its two halves as the
+   repository secrets `MAVEN_CENTRAL_USERNAME` and `MAVEN_CENTRAL_PASSWORD`.
+3. Create a signing key and publish its public half:
+
+   ```bash
+   gpg --quick-gen-key "Wattch release signing" ed25519 sign 2y
+   ```
+
+   ```bash
+   gpg --keyserver keys.openpgp.org --send-keys <KEY_ID>
+   ```
+
+4. Add the private key (`gpg --armor --export-secret-keys <KEY_ID>`) as
+   `MAVEN_GPG_PRIVATE_KEY` and its passphrase as `MAVEN_GPG_PASSPHRASE`.
+
+The job rebuilds `clients/java` from the tag with the `release` profile,
+signs it and uploads it through the Central Portal, which publishes it once
+validation passes (search can take up to an hour to show it). Maven Central
+never accepts the same version twice.
+
+### Go module proxy
+
+Nothing to set up. Go modules are served from git tags: the release pushes
+`clients/go/vX.Y.Z` (the module lives in a subdirectory, so its tag carries
+the directory as a prefix) and asks `proxy.golang.org` to fetch it, which
+also lists it on pkg.go.dev.

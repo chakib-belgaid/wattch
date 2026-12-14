@@ -6,12 +6,13 @@
 
   <groupId>io.github.chakib-belgaid</groupId>
   <artifactId>wattch-client</artifactId>
-  <version>0.1.0</version>
+  <version>0.5.1</version>
   <packaging>jar</packaging>
 
   <name>wattch-client</name>
   <description>Unprivileged Java client for Wattch daemons (protocol v0.4): wire framing,
     stream validation, an energy meter, and higher-order measurement helpers.</description>
+  <url>https://chakibbelgaid.com/wattch/</url>
 
   <licenses>
     <license>
@@ -19,6 +20,20 @@
       <url>https://www.apache.org/licenses/LICENSE-2.0</url>
     </license>
   </licenses>
+
+  <developers>
+    <developer>
+      <id>chakib-belgaid</id>
+      <name>Mohammed Chakib Belgaid</name>
+      <url>https://github.com/chakib-belgaid</url>
+    </developer>
+  </developers>
+
+  <scm>
+    <url>https://github.com/chakib-belgaid/wattch/tree/main/clients/java</url>
+    <connection>scm:git:https://github.com/chakib-belgaid/wattch.git</connection>
+    <developerConnection>scm:git:ssh://git@github.com/chakib-belgaid/wattch.git</developerConnection>
+  </scm>
 
   <properties>
     <maven.compiler.release>17</maven.compiler.release>
@@ -61,4 +76,73 @@
       </plugin>
     </plugins>
   </build>
+
+  <profiles>
+    <!-- Maven Central needs sources, javadoc and signatures. The release
+         workflow builds with -Dgpg.skip, then deploys with this profile. -->
+    <profile>
+      <id>release</id>
+      <build>
+        <plugins>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-source-plugin</artifactId>
+            <version>3.3.1</version>
+            <executions>
+              <execution>
+                <id>attach-sources</id>
+                <goals>
+                  <goal>jar-no-fork</goal>
+                </goals>
+              </execution>
+            </executions>
+          </plugin>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-javadoc-plugin</artifactId>
+            <version>3.11.2</version>
+            <executions>
+              <execution>
+                <id>attach-javadocs</id>
+                <goals>
+                  <goal>jar</goal>
+                </goals>
+              </execution>
+            </executions>
+          </plugin>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-gpg-plugin</artifactId>
+            <version>3.2.7</version>
+            <executions>
+              <execution>
+                <id>sign-artifacts</id>
+                <phase>verify</phase>
+                <goals>
+                  <goal>sign</goal>
+                </goals>
+                <configuration>
+                  <gpgArguments>
+                    <arg>--pinentry-mode</arg>
+                    <arg>loopback</arg>
+                  </gpgArguments>
+                </configuration>
+              </execution>
+            </executions>
+          </plugin>
+          <plugin>
+            <groupId>org.sonatype.central</groupId>
+            <artifactId>central-publishing-maven-plugin</artifactId>
+            <version>0.7.0</version>
+            <extensions>true</extensions>
+            <configuration>
+              <publishingServerId>central</publishingServerId>
+              <autoPublish>true</autoPublish>
+              <waitUntil>validated</waitUntil>
+            </configuration>
+          </plugin>
+        </plugins>
+      </build>
+    </profile>
+  </profiles>
 </project>

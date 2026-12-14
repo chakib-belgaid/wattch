@@ -1,11 +1,12 @@
 ---
 title: Installation
 sidebar_label: Installation
-description: Build the Wattch daemons and CLI from source, install the Python client, and deploy wattch-powerd on a Linux host.
+description: Build the Wattch daemons and CLI from source, install the Python, Java, JavaScript or Go client, and deploy wattch-powerd on a Linux host.
 ---
 
-Every tagged release ships prebuilt binaries, the `pywattch` Python package and
-the VS Code extension at the same version. You can also build everything from
+Every tagged release ships prebuilt binaries, the `pywattch` Python package,
+the Java, JavaScript and Go clients, and the VS Code extension at the same
+version. You can also build everything from
 source.
 
 ## Install a release
@@ -14,6 +15,9 @@ source.
 | --- | --- |
 | Daemons + CLI | download from [GitHub Releases](https://github.com/chakib-belgaid/wattch/releases/latest), or `cargo install wattch-cli wattch-powerd wattch-testd wattch-mcp` |
 | Python client | `pip install pywattch` (add `[profiler]` for the energy profiler) |
+| Java client | Maven Central: `io.github.chakib-belgaid:wattch-client` |
+| JavaScript client | `npm install wattch-client` |
+| Go client | `go get github.com/chakib-belgaid/wattch/clients/go@latest` |
 | VS Code extension | install "Wattch Energy & Impact" from the Marketplace or Open VSX, or the `.vsix` from the release page |
 
 Release archives exist for `x86_64-unknown-linux-gnu`,
@@ -39,7 +43,9 @@ The systemd steps below work the same with these binaries: use
 | --- | --- | --- |
 | Rust toolchain (stable) | building the daemons, CLI and MCP adapter from source | 1.78 or newer |
 | Python | `pywattch`, profiler, energy tests, impact estimator | 3.10 or newer |
-| Node.js | building the VSCode extension | 20 or newer (22 to package it) |
+| Java | the Java client | 17 or newer |
+| Go | the Go client | 1.22 or newer |
+| Node.js | the JavaScript client; building the VSCode extension | 22 or newer (20 is enough for the extension) |
 | Linux with RAPL (Intel or AMD powercap) | real energy counters | Linux 5.8+ for perf RAPL |
 | macOS with `powermetrics` | Apple CPU/GPU/ANE estimates | root required |
 
@@ -101,6 +107,13 @@ python3 -m venv .venv
 
 The package also installs two console scripts: `wattch-energytest` and
 `wattch-impact`. See the [Python client guide](../guides/python-client.md).
+
+### Java, JavaScript and Go clients
+
+They live in `clients/java`, `clients/javascript` and `clients/go`, have no
+runtime dependencies, and build with each language's own tools
+(`mvn install`, `npm ci && npm run build`, `go build ./...`). See
+[Java, JavaScript and Go clients](../guides/other-clients.md).
 
 ## Run the daemon
 
