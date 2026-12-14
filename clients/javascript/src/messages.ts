@@ -179,10 +179,13 @@ export function encodeRecordEvent(
   kind: string,
   labels: Readonly<Record<string, string>> = {},
 ): Buffer {
-  const sortedLabels: Record<string, string> = {};
-  for (const key of Object.keys(labels).sort()) {
-    sortedLabels[key] = labels[key] as string;
-  }
+  // Object.fromEntries defines own properties, so a "__proto__" label stays a
+  // label instead of hitting the prototype setter.
+  const sortedLabels: Record<string, string> = Object.fromEntries(
+    Object.keys(labels)
+      .sort()
+      .map((key) => [key, labels[key] as string]),
+  );
   return encodeJson({ event_id: eventId, kind, labels: sortedLabels, run_id: runId });
 }
 
@@ -279,14 +282,14 @@ function labels(data: JsonObject, key: string, path: string): Record<string, str
   const value = data[key];
   if (value === undefined || value === null) return {};
   if (!isObject(value)) throw new FieldError(`${join(path, key)} must be a mapping`);
-  const result: Record<string, string> = {};
-  for (const [name, item] of Object.entries(value)) {
+  const entries = Object.entries(value);
+  for (const [, item] of entries) {
     if (typeof item !== "string") {
       throw new FieldError(`${join(path, key)} values must be strings`);
     }
-    result[name] = item;
   }
-  return result;
+  // Own-property construction: a "__proto__" label name round-trips unchanged.
+  return Object.fromEntries(entries) as Record<string, string>;
 }
 
 function decodeSourceDescriptor(value: JsonValue | undefined, path: string): SourceDescriptor {

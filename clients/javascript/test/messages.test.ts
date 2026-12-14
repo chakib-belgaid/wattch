@@ -408,3 +408,30 @@ test("lossless JSON helpers keep integers above 2^53", () => {
   );
   assert.deepEqual(parseJson(stringifyJson({ x: 2n ** 63n })), { x: 2n ** 63n });
 });
+
+test("a __proto__ label key round-trips as an own property", () => {
+  // A valid label name: JSON.parse makes it an own property, as the daemon's would.
+  const labels = parseJson('{"__proto__":"experiment-a","tag":"x"}') as Record<string, string>;
+  const sent = parseJson(encodeRecordEvent("run", "e1", "MILESTONE", labels).toString()) as {
+    labels: Record<string, string>;
+  };
+  assert.ok(Object.hasOwn(sent.labels, "__proto__"), "encodeRecordEvent dropped the __proto__ label");
+  assert.equal(sent.labels["__proto__"], "experiment-a");
+  assert.equal(sent.labels["tag"], "x");
+
+  const descriptor = JSON.stringify(DESCRIPTOR).replace(
+    '"labels":{"domain":"package"}',
+    '"labels":{"__proto__":"experiment-a"}',
+  );
+  assert.ok(descriptor.includes("__proto__"));
+  const message = decodeText(
+    FrameKind.HELLO_RESPONSE,
+    `{"daemon_name":"d","daemon_version":"1","protocol_version":"0.4.0","node_id":"n",` +
+      `"clock_instance_id":"c","sources":[${descriptor}]}`,
+  );
+  assert.equal(message.kind, FrameKind.HELLO_RESPONSE);
+  const decoded = message.value.sources[0]!.labels;
+  assert.ok(Object.hasOwn(decoded, "__proto__"), "the labels decoder dropped the __proto__ label");
+  assert.equal(decoded["__proto__"], "experiment-a");
+  assert.equal(Object.getPrototypeOf(decoded), Object.prototype);
+});
