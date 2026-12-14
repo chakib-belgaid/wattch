@@ -8,17 +8,26 @@ ListenStream=/run/wattch/wattch-powerd.sock
 # (PLATYPUS, CVE-2020-8694): group access only, never world-open.
 SocketMode=0660
 SocketUser=root
-# Uncommenting this grants the group file-permission access (layer 1
-# only) to the socket. The daemon also enforces a peer-credential policy
-# at accept() time (layer 2); both layers must admit a peer. Members of
-# this group additionally need a grant on the service's ExecStart:
-# --allow-uid <uid> is the reliable per-user mechanism, or --allow-gid
-# <gid> which matches only the peer's EFFECTIVE gid (not supplementary
-# groups — this file's group membership does not by itself satisfy
-# --allow-gid unless the group is the peer's primary gid or set via
-# newgrp). Create the group first (e.g. `groupadd --system wattch`) or
-# change the name, then uncomment.
+# Closed by default. Uncommenting this gives the group the socket FILE
+# only (layer 1 of the access model in wattch-powerd.service). On its own
+# it admits nobody. A group grant needs all four of:
+#   - SocketGroup=wattch here (the socket file);
+#   - the /run/wattch directory in the same group: install
+#     wattch-powerd.tmpfiles as /etc/tmpfiles.d/wattch-powerd.conf and run
+#     `systemd-tmpfiles --create` on it;
+#   - Group=wattch in wattch-powerd.service, so its RuntimeDirectory= keeps
+#     the directory root:wattch when the daemon starts;
+#   - a peer-credential grant (layer 2) on the service's ExecStart:
+#     --allow-uid <uid> per user is the reliable mechanism. --allow-gid
+#     <gid> matches only the peer's EFFECTIVE gid, not supplementary
+#     groups: membership in this group satisfies it only if the group
+#     is the peer's primary gid or set via newgrp.
+# Create the group first (`groupadd --system wattch`) or change the name.
+# docs/getting-started/installation.md has the commands, as drop-ins.
 #SocketGroup=wattch
+# Applies only when systemd creates /run/wattch itself, and that directory
+# is root:root whatever SocketGroup= says. wattch-powerd.tmpfiles creates
+# it first.
 DirectoryMode=0750
 RemoveOnStop=true
 
