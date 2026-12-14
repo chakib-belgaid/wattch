@@ -1,0 +1,2 @@
+# Paste one SSH public key per line (for example ~/.ssh/id_ed25519.pub).
+# Copied to the "wattch" user at every boot; password login is disabled.

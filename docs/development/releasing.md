@@ -19,7 +19,10 @@ version check ──┬── binaries (linux x86_64, linux aarch64, macOS arm64
                 ├── Go module (gofmt, go vet, go test)
                 └── crates dry run (cargo publish --workspace --dry-run)
                          │
-                 GitHub Release (all files + SHA256SUMS)
+                 GitHub Release (all files + SHA256SUMS) ── testbed disk image
+                         │                                 (built from the linux
+                         │                                 x86_64 binaries, attached
+                         │                                 when ready)
                          │
    ┌──────────┬──────────┼──────────┬──────────────┬─────────────────┐
 crates.io    PyPI       npm    Maven Central   Go module tag   VS Code Marketplace
@@ -28,7 +31,10 @@ crates.io    PyPI       npm    Maven Central   Go module tag   VS Code Marketpla
 
 - The **version check** fails the run unless the tag and every version string
   agree (list below).
-- Nothing is published until **all** builds pass.
+- Nothing is published until **all** builds pass. The testbed image is the
+  exception: it takes about 20 minutes and depends on the Ubuntu mirror, so
+  it is attached to the GitHub Release afterwards and never blocks it. If it
+  fails, re-run its jobs from the run page.
 - The registry jobs are independent. If one fails or has no
   credentials, the others still publish.
 - A tag with a `-` (`v0.6.0-rc.1`) is marked as a pre-release on GitHub and

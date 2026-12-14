@@ -1,0 +1,86 @@
+name: Testbed image
+
+# Builds the bootable testbed disk image (packaging/testbed). Runs on pull
+# requests that change it, by hand, and from release.yml for every tag, which
+# passes the release version so the image holds that release's binaries.
+
+on:
+  pull_request:
+    paths:
+      - "packaging/testbed/**"
+      - "packaging/wattch-powerd.service"
+      - "packaging/wattch-powerd.socket"
+      - ".github/workflows/testbed-image.yml"
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      version:
+        description: Release version whose x86_64 Linux binaries go into the image.
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  image:
+    name: Testbed image (amd64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      NAME: wattch-testbed-${{ inputs.version || 'dev' }}-amd64
+    steps:
+      - uses: actions/checkout@v7
+
+      # Release: the binaries archive built earlier in the same run.
+      - if: inputs.version
+        uses: actions/download-artifact@v8
+        with:
+          name: dist-x86_64-unknown-linux-gnu
+          path: dist
+      - if: inputs.version
+        name: Unpack the release binaries
+        env:
+          ARCHIVE: wattch-${{ inputs.version }}-x86_64-unknown-linux-gnu
+        run: |
+          tar -xzf "dist/$ARCHIVE.tar.gz" -C dist
+          echo "WATTCH_BIN_DIR=$PWD/dist/$ARCHIVE/bin" >> "$GITHUB_ENV"
+
+      # Pull request or manual run: build the binaries from this commit.
+      - if: ${{ !inputs.version }}
+        uses: dtolnay/rust-toolchain@stable
+      - if: ${{ !inputs.version }}
+        uses: Swatinem/rust-cache@v2
+      - if: ${{ !inputs.version }}
+        name: Build the binaries
+        run: |
+          cargo build --release --locked -p wattch-powerd -p wattch-cli -p wattch-testd -p wattch-mcp
+          echo "WATTCH_BIN_DIR=$PWD/target/release" >> "$GITHUB_ENV"
+
+      - name: Install image tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq debootstrap dosfstools mtools gdisk
+      # The runner's /mnt disk holds the ~8 GB of scratch files.
+      - name: Build the image
+        run: |
+          sudo mkdir -p /mnt/testbed
+          sudo --preserve-env=WATTCH_BIN_DIR WORK=/mnt/testbed/build \
+            packaging/testbed/build.sh "/mnt/testbed/$NAME.img"
+      - name: Compress
+        run: |
+          sudo chown "$(id -u):$(id -g)" "/mnt/testbed/$NAME.img"
+          xz -T0 -6 -c "/mnt/testbed/$NAME.img" > "$NAME.img.xz"
+          sha256sum "$NAME.img.xz" > "$NAME.img.xz.sha256"
+          ls -l "$NAME.img.xz"
+          # GitHub Release assets must stay under 2 GiB.
+          test "$(stat -c %s "$NAME.img.xz")" -lt $((2 * 1024 * 1024 * 1024))
+      - uses: actions/upload-artifact@v7
+        with:
+          name: testbed-image
+          path: |
+            ${{ env.NAME }}.img.xz
+            ${{ env.NAME }}.img.xz.sha256
+          if-no-files-found: error
+          # Already xz-compressed.
+          compression-level: 0

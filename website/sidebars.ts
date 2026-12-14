@@ -29,6 +29,7 @@ const sidebars: SidebarsConfig = {
       collapsed: false,
       items: [
         {type: 'doc', id: 'powerd', label: 'Running wattch-powerd'},
+        'guides/testbed-image',
         'guides/python-client',
         'guides/other-clients',
         {type: 'doc', id: 'energy-tests', label: 'Energy tests'},

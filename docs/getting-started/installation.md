@@ -19,6 +19,7 @@ source.
 | JavaScript client | `npm install wattch-client` |
 | Go client | `go get github.com/chakib-belgaid/wattch/clients/go@latest` |
 | VS Code extension | install "Wattch Energy & Impact" from the Marketplace or Open VSX, or the `.vsix` from the release page |
+| Dedicated measurement machine | write `wattch-testbed-<version>-amd64.img.xz` from the release page to a USB stick: see [Testbed image](../guides/testbed-image.md) |
 
 Release archives exist for `x86_64-unknown-linux-gnu`,
 `aarch64-unknown-linux-gnu` (glibc 2.35 or newer) and `aarch64-apple-darwin`.
