@@ -1,13 +1,17 @@
 # wattch-client (Java)
 
+[![Maven Central](https://img.shields.io/maven-central/v/io.github.chakib-belgaid/wattch-client.svg)](https://central.sonatype.com/artifact/io.github.chakib-belgaid/wattch-client)
+[![javadoc](https://javadoc.io/badge2/io.github.chakib-belgaid/wattch-client/javadoc.svg)](https://javadoc.io/doc/io.github.chakib-belgaid/wattch-client)
+[![Docs](https://img.shields.io/badge/docs-other%20clients-0b7a68.svg)](https://chakibbelgaid.com/wattch/docs/guides/other-clients)
+
 Energy measurement for Java, backed by a Wattch daemon. This is the Java port
 of [`pywattch`](../python/README.md): the same pyJoules-style concepts (meter,
 measured functions, scoped context, handlers) and the same protocol v0.4
 semantics, reading energy through the Wattch socket instead of touching RAPL
 files, so the JVM never needs elevated privileges.
 
-- Maven coordinates: `io.github.chakib-belgaid:wattch-client:0.1.0`
-  (not published yet; `mvn install` puts it in your local repository).
+- Maven coordinates: `io.github.chakib-belgaid:wattch-client`, released to
+  Maven Central with every Wattch version tag (latest on the badge above).
 - Package: `io.github.chakibbelgaid.wattch`. Java 17+. No runtime dependencies.
 
 ```java

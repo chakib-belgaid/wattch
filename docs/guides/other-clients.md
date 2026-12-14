@@ -18,9 +18,41 @@ socket and do the arithmetic on the client side.
 | JavaScript | `clients/javascript` | `wattch-client` (npm, ESM, typed) | Node.js 22+ | none |
 | Go | `clients/go` | `github.com/chakib-belgaid/wattch/clients/go` | Go 1.22+ | none |
 
-All three are at version 0.1.0, speak protocol 0.4 (wire version 0.4), and
-are not published to a registry yet: build them from a checkout. Each
-directory has a README with the full API.
+[![npm](https://img.shields.io/npm/v/wattch-client.svg)](https://www.npmjs.com/package/wattch-client)
+[![Maven Central](https://img.shields.io/maven-central/v/io.github.chakib-belgaid/wattch-client.svg)](https://central.sonatype.com/artifact/io.github.chakib-belgaid/wattch-client)
+[![Go Reference](https://pkg.go.dev/badge/github.com/chakib-belgaid/wattch/clients/go.svg)](https://pkg.go.dev/github.com/chakib-belgaid/wattch/clients/go)
+
+All three carry the Wattch version, speak protocol 0.4 (wire version 0.4), and
+are released with every Wattch version tag. Each directory has a README with
+the full API.
+
+## Install
+
+Java (Maven; use the version on the badge above):
+
+```xml
+<dependency>
+  <groupId>io.github.chakib-belgaid</groupId>
+  <artifactId>wattch-client</artifactId>
+  <version>VERSION</version>
+</dependency>
+```
+
+JavaScript:
+
+```bash
+npm install wattch-client
+```
+
+Go:
+
+```bash
+go get github.com/chakib-belgaid/wattch/clients/go@latest
+```
+
+From a checkout instead: `mvn install` in `clients/java`, `npm ci && npm run
+build` in `clients/javascript`, and a `replace` directive (or `go work use`)
+pointing at `clients/go`.
 
 ## What is the same as pywattch
 

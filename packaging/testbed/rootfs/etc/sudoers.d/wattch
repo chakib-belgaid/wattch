@@ -1,0 +1,3 @@
+# Dedicated testbed OS: the wattch user (SSH key only) is root-equivalent.
+# Other disks are set read-only at boot as an accident guard.
+wattch ALL=(ALL) NOPASSWD:ALL

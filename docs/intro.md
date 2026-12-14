@@ -32,8 +32,8 @@ requests, tokens, tool calls and agent steps.
 :::info Status
 Wattch **0.5.1**, wire protocol **v0.4**, active development. The backends
 (`linux-rapl`, `linux-perf-rapl`, `nvidia-nvml`, `apple-powermetrics`, Linux OS
-telemetry, `synthetic`), the `wattch` CLI, `wattch-mcp`, and `pywattch` work
-end to end.
+telemetry, `synthetic`), the `wattch` CLI, `wattch-mcp`, `pywattch`, and the
+Java, JavaScript and Go clients work end to end.
 APIs and the wire format may still change before v1.0.
 :::
 
@@ -52,11 +52,13 @@ flowchart LR
   subgraph unpriv["unprivileged: your user"]
     CLI["wattch CLI"]
     PY["pywattch<br/>meter · profiler · energy tests"]
+    OC["Java · JavaScript · Go<br/>clients"]
     MCP["wattch-mcp<br/>coding agents"]
     VS["VS Code extension"]
   end
   D -- "Unix socket +<br/>peer-credential check" --> CLI
   D --> PY
+  D --> OC
   D --> MCP
   PY --> VS
 ```
@@ -91,6 +93,7 @@ sockets is the boundary between acquisition and everything else. See
 | `wattch` | CLI: `sources`, `capture`, `run`, `inspect`, `validate`, `version`. |
 | `wattch-mcp` | Unprivileged MCP stdio adapter for local coding agents. |
 | `pywattch` | Python client: low-level client, pyJoules-style meter, handlers, profiler, energy tests, impact estimator. |
+| Java, JavaScript and Go clients | Ports of the `pywattch` core: protocol client, meter, handlers, higher-order measurement helpers. |
 | VSCode Energy Tests | Editor view over `pywattch` energy tests. |
 
 The [architecture page](./concepts/architecture.md) shows how they fit

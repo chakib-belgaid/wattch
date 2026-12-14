@@ -1,5 +1,8 @@
 # gowattch
 
+[![Go Reference](https://pkg.go.dev/badge/github.com/chakib-belgaid/wattch/clients/go.svg)](https://pkg.go.dev/github.com/chakib-belgaid/wattch/clients/go)
+[![Docs](https://img.shields.io/badge/docs-other%20clients-0b7a68.svg)](https://chakibbelgaid.com/wattch/docs/guides/other-clients)
+
 Energy measurement for Go, backed by a Wattch daemon. This is the Go port of
 `pywattch`: the same concepts (meter, measured function, tagged phases,
 handlers) and the same protocol semantics, reading energy through the Wattch
@@ -7,7 +10,12 @@ protocol socket instead of touching RAPL files, so Go code never needs
 elevated privileges.
 
 Standard library only. Module `github.com/chakib-belgaid/wattch/clients/go`,
-package `wattch`, Go 1.22+.
+package `wattch`, Go 1.22+. Every Wattch release tags the module as
+`clients/go/vX.Y.Z`:
+
+```bash
+go get github.com/chakib-belgaid/wattch/clients/go@latest
+```
 
 ```go
 import wattch "github.com/chakib-belgaid/wattch/clients/go"

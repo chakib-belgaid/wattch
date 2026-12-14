@@ -1,0 +1,129 @@
+#!/usr/bin/env python3
+"""Boot setup for the Wattch testbed image (run by wattch-testbed-setup.service).
+
+1. Mount the WATTCH data partition on /data.
+2. Copy WATTCH:/ssh/authorized_keys to the wattch user; create SSH host keys.
+3. Configure Wi-Fi from WATTCH:/config.toml, if it names a network.
+4. Set every other disk read-only, unless config.toml turns that off.
+
+Standard library only, so it runs before anything else is installed.
+"""
+import glob
+import json
+import os
+import pwd
+import subprocess
+import tomllib
+
+DATA = "/data"
+USER = "wattch"
+WIFI_NETPLAN = "/etc/netplan/60-wifi.yaml"
+DEFAULTS = {"wifi": {"ssid": "", "password": ""}, "disks": {"read_only_others": True}}
+
+
+def log(msg):
+    print(f"[wattch-testbed] {msg}", flush=True)
+
+
+def run(cmd):
+    return subprocess.run(cmd, capture_output=True, text=True)
+
+
+def mount_data():
+    if not os.path.ismount(DATA):
+        run(["mount", DATA])
+    if not os.path.ismount(DATA):
+        log("WARNING: data partition (label WATTCH) is not mounted")
+        os.makedirs(DATA, exist_ok=True)
+
+
+def load_config():
+    cfg = json.loads(json.dumps(DEFAULTS))
+    path = f"{DATA}/config.toml"
+    if not os.path.exists(path):
+        return cfg
+    try:
+        with open(path, "rb") as f:
+            user = tomllib.load(f)
+    except (OSError, tomllib.TOMLDecodeError) as err:
+        log(f"WARNING: ignoring {path}: {err}")
+        return cfg
+    for key, value in user.items():
+        if isinstance(value, dict) and isinstance(cfg.get(key), dict):
+            cfg[key].update(value)
+        else:
+            cfg[key] = value
+    return cfg
+
+
+def setup_ssh():
+    run(["ssh-keygen", "-A"])  # host keys, created on first boot
+    keys = []
+    src = f"{DATA}/ssh/authorized_keys"
+    if os.path.exists(src):
+        with open(src, errors="replace") as f:
+            keys = [line.strip() for line in f if line.strip() and not line.lstrip().startswith("#")]
+    account = pwd.getpwnam(USER)
+    ssh_dir = f"{account.pw_dir}/.ssh"
+    os.makedirs(ssh_dir, exist_ok=True)
+    dst = f"{ssh_dir}/authorized_keys"
+    with open(dst, "w") as f:
+        f.write("".join(f"{key}\n" for key in keys))
+    for path, mode in ((ssh_dir, 0o700), (dst, 0o600)):
+        os.chmod(path, mode)
+        os.chown(path, account.pw_uid, account.pw_gid)
+    return len(keys)
+
+
+def setup_wifi(cfg):
+    ssid = str(cfg["wifi"].get("ssid", ""))
+    password = str(cfg["wifi"].get("password", ""))
+    if not ssid:
+        if os.path.exists(WIFI_NETPLAN):
+            os.remove(WIFI_NETPLAN)
+        return False
+    access_point = {"password": password} if password else {}
+    doc = {"network": {"version": 2, "renderer": "networkd", "wifis": {
+        "wifi": {"match": {"name": "wl*"}, "dhcp4": True, "optional": True,
+                 "access-points": {ssid: access_point}}}}}
+    with open(WIFI_NETPLAN, "w") as f:
+        json.dump(doc, f)  # JSON is valid YAML
+    os.chmod(WIFI_NETPLAN, 0o600)
+    run(["netplan", "generate"])
+    return True
+
+
+def boot_disk():
+    source = run(["findmnt", "-no", "SOURCE", "/"]).stdout.strip()
+    parent = run(["lsblk", "-no", "PKNAME", source]).stdout.strip()
+    return parent or os.path.basename(source)
+
+
+def guard_other_disks():
+    """Set every disk but the boot disk read-only. An accident guard, not
+    security: root can undo it with `blockdev --setrw`."""
+    mine = boot_disk()
+    guarded = []
+    for dev in sorted(os.listdir("/sys/block")):
+        if dev == mine or dev.startswith(("loop", "ram", "zram", "sr")):
+            continue
+        nodes = [dev] + [os.path.basename(p) for p in glob.glob(f"/sys/block/{dev}/{dev}*")]
+        for node in nodes:
+            run(["blockdev", "--setro", f"/dev/{node}"])
+        guarded.append(dev)
+    return guarded
+
+
+def main():
+    mount_data()
+    cfg = load_config()
+    keys = setup_ssh()
+    wifi = setup_wifi(cfg)
+    guarded = guard_other_disks() if cfg["disks"].get("read_only_others", True) else []
+    log(f"ssh keys={keys} wifi={wifi} read-only disks={guarded or 'none'}")
+    if keys == 0:
+        log("WARNING: no key in WATTCH:/ssh/authorized_keys, so SSH login is impossible")
+
+
+if __name__ == "__main__":
+    main()

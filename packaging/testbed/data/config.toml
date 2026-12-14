@@ -1,0 +1,11 @@
+# Wattch testbed settings, read at every boot.
+
+[wifi]
+# Leave ssid empty to use Ethernet only.
+ssid = ""
+password = ""
+
+[disks]
+# Set every disk except this one read-only at boot, so a measurement session
+# cannot damage the machine's own OS. Root can undo it: blockdev --setrw.
+read_only_others = true

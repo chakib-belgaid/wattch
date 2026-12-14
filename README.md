@@ -4,6 +4,9 @@
 [![Release](https://img.shields.io/github/v/release/chakib-belgaid/wattch?sort=semver)](https://github.com/chakib-belgaid/wattch/releases/latest)
 [![crates.io](https://img.shields.io/crates/v/wattch-cli.svg)](https://crates.io/crates/wattch-cli)
 [![PyPI](https://img.shields.io/pypi/v/pywattch.svg)](https://pypi.org/project/pywattch/)
+[![npm](https://img.shields.io/npm/v/wattch-client.svg)](https://www.npmjs.com/package/wattch-client)
+[![Maven Central](https://img.shields.io/maven-central/v/io.github.chakib-belgaid/wattch-client.svg)](https://central.sonatype.com/artifact/io.github.chakib-belgaid/wattch-client)
+[![Go Reference](https://pkg.go.dev/badge/github.com/chakib-belgaid/wattch/clients/go.svg)](https://pkg.go.dev/github.com/chakib-belgaid/wattch/clients/go)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Docs](https://img.shields.io/badge/docs-chakibbelgaid.com%2Fwattch-0b7a68.svg)](https://chakibbelgaid.com/wattch/)
 
@@ -27,7 +30,7 @@ What did this software version cause the system to do?
 
 That covers direct energy and runtime, and over time wakeups, C-state behaviour, scheduling effects, idle recovery, and AI-specific spans such as requests, tokens, tool calls and agent steps.
 
-> **Status: v0.5.1, active development.** Protocol v0.4.0 (with daemon-stamped events, milestone-only capture via `--interval-ms 0`, daemon-tracked RAPL `wrap_count`, and per-capture cgroup/C-state telemetry per ADR 0004), the `linux-rapl`, `linux-perf-rapl`, `nvidia-nvml`, `apple-powermetrics`, Linux OS telemetry, and `synthetic` backends, the `wattch` CLI (`sources`, `capture`, `run`, `inspect`, `validate`), `wattch-mcp`, `pywattch`, and `wattch-impact` work end to end. APIs and the wire format may still change before v1.0.
+> **Status: v0.5.1, active development.** Protocol v0.4.0 (with daemon-stamped events, milestone-only capture via `--interval-ms 0`, daemon-tracked RAPL `wrap_count`, and per-capture cgroup/C-state telemetry per ADR 0004), the `linux-rapl`, `linux-perf-rapl`, `nvidia-nvml`, `apple-powermetrics`, Linux OS telemetry, and `synthetic` backends, the `wattch` CLI (`sources`, `capture`, `run`, `inspect`, `validate`), `wattch-mcp`, `pywattch`, `wattch-impact`, and the Java, JavaScript and Go clients work end to end. APIs and the wire format may still change before v1.0.
 
 ## Why a daemon?
 
@@ -46,14 +49,18 @@ Your code, your tests and your profiler never run as root.
 
 ## Install
 
-Every tagged release ships the same version of all four deliverables. Pick what you need:
+Every tagged release ships all of these at the same version. Pick what you need:
 
 | What | Get it from | Command |
 | --- | --- | --- |
 | Daemons + CLI (`wattch-powerd`, `wattch`, `wattch-testd`, `wattch-mcp`) | [GitHub Releases](https://github.com/chakib-belgaid/wattch/releases/latest) | see below |
 | Same binaries, built locally | [crates.io](https://crates.io/crates/wattch-cli) | `cargo install wattch-cli wattch-powerd wattch-testd wattch-mcp` |
 | Python client, profiler, energy tests, `wattch-impact` | [PyPI](https://pypi.org/project/pywattch/) | `pip install pywattch` |
+| Java client | [Maven Central](https://central.sonatype.com/artifact/io.github.chakib-belgaid/wattch-client) | `io.github.chakib-belgaid:wattch-client` |
+| JavaScript client | [npm](https://www.npmjs.com/package/wattch-client) | `npm install wattch-client` |
+| Go client | [pkg.go.dev](https://pkg.go.dev/github.com/chakib-belgaid/wattch/clients/go) | `go get github.com/chakib-belgaid/wattch/clients/go@latest` |
 | VSCode "Energy & Impact" extension | VS Code Marketplace / Open VSX, or the `.vsix` on the release page | `code --install-extension wattch-energy-tests-<version>.vsix` |
+| Bootable testbed: Ubuntu 24.04 with `wattch-powerd` running (amd64) | `wattch-testbed-<version>-amd64.img.xz` on the release page | write it to a USB stick, see [the testbed guide](docs/guides/testbed-image.md) |
 
 Release archives exist for `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu` (glibc 2.35+) and `aarch64-apple-darwin`. Each holds `bin/`, `LICENSE`, and on Linux the systemd units. `SHA256SUMS` covers every file on the release page.
 
@@ -165,6 +172,7 @@ clients/javascript       Node.js client (wattch-client): meter, handlers, measur
 clients/go               Go client: meter, handlers, Measure/MeasureValue/Wrap
 editors/vscode-energy-tests   VSCode extension
 packaging/               systemd service + socket units and RAPL fixture for wattch-powerd
+packaging/testbed        bootable testbed disk image (Ubuntu 24.04 + wattch-powerd)
 .github/workflows/       CI, docs site, and the release pipeline (release.yml)
 examples/                scenarios, demo energy tests, benchmark specs
 docs/                    protocol, daemon, MCP, energy tests, architecture, decisions

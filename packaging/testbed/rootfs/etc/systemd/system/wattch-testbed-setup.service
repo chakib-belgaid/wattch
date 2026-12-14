@@ -1,0 +1,15 @@
+[Unit]
+Description=Wattch testbed boot setup (data partition, SSH keys, Wi-Fi, disk guard)
+DefaultDependencies=no
+After=local-fs.target systemd-udev-settle.service
+Before=ssh.socket ssh.service network-pre.target
+Wants=network-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/wattch-testbed-setup
+StandardOutput=journal+console
+
+[Install]
+WantedBy=multi-user.target
