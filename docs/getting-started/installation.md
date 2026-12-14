@@ -130,10 +130,8 @@ sudo systemctl enable --now wattch-powerd.socket
 ```
 
 The socket is `/run/wattch/wattch-powerd.sock`, mode `0660`, in a `0750`
-directory. By default only root and the daemon's own uid may connect. To let
-a normal user measure, you need **both** a file-permission grant
-(`SocketGroup=` in the `.socket` unit) **and** a peer-policy grant
-(`--allow-uid <uid>` on the service's `ExecStart`).
+directory, both owned by `root:root`. By default only root and the daemon's
+own uid may connect.
 
 :::warning RAPL counters are a side channel
 Fine-grained RAPL readings can leak information about other processes
@@ -141,6 +139,63 @@ Fine-grained RAPL readings can leak information about other processes
 Wattch keeps the socket closed by default. Grant access only to users you
 trust to measure on that host.
 :::
+
+#### Let a user measure
+
+A user needs group access to the socket **and** to its directory
+`/run/wattch` (file permissions), **and** an `--allow-uid` grant on the
+daemon (peer credentials). `SocketGroup=` alone is not enough: it sets the
+socket file's group, not the directory's, and the user gets "no wattch
+daemon socket found". [Privilege model](../powerd.md#privilege-model) says
+why each piece is there.
+
+Run these from the same directory as the install commands above. Set
+`MEASURE_USER` to the account that will run `wattch`.
+
+```bash
+MEASURE_USER=alice
+sudo groupadd --system wattch
+sudo usermod -aG wattch "$MEASURE_USER"
+```
+
+Create `/run/wattch` as `root:wattch`, now and at every boot:
+
+```bash
+sudo install -m 644 packaging/wattch-powerd.tmpfiles /etc/tmpfiles.d/wattch-powerd.conf
+sudo systemd-tmpfiles --create /etc/tmpfiles.d/wattch-powerd.conf
+```
+
+Release archives of 0.5.1 and earlier do not contain that file. There, write
+its one line instead:
+`echo 'd /run/wattch 0750 root wattch -' | sudo tee /etc/tmpfiles.d/wattch-powerd.conf`.
+
+Grant the group in the units. Drop-ins keep the grant when you reinstall the
+unit files. `Group=wattch` stops the service from resetting `/run/wattch` to
+`root:root` when the daemon starts. The second `ExecStart=` repeats the
+unit's command with `--allow-uid` added: if you changed the command, repeat
+your version.
+
+```bash
+sudo mkdir -p /etc/systemd/system/wattch-powerd.socket.d /etc/systemd/system/wattch-powerd.service.d
+printf '[Socket]\nSocketGroup=wattch\n' | sudo tee /etc/systemd/system/wattch-powerd.socket.d/10-access.conf >/dev/null
+sudo tee /etc/systemd/system/wattch-powerd.service.d/10-access.conf >/dev/null <<EOF
+[Service]
+Group=wattch
+ExecStart=
+ExecStart=/usr/local/bin/wattch-powerd --backend linux-rapl --node-id %H --allow-uid $(id -u "$MEASURE_USER")
+EOF
+sudo systemctl daemon-reload
+sudo systemctl restart wattch-powerd.socket
+```
+
+The new group applies from the user's next login. Then, as that user:
+
+```bash
+wattch sources
+```
+
+To add another user later, add them to the group and add one more
+`--allow-uid <uid>` to the `ExecStart=` line in the service drop-in.
 
 Everything about backends, socket paths, peer authentication and systemd is in
 [Running wattch-powerd](../powerd.md).

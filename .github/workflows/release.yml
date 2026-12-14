@@ -109,7 +109,8 @@ jobs:
           cp README.md LICENSE "$ARCHIVE/"
           if [[ "$RUNNER_OS" == "Linux" ]]; then
             mkdir -p "$ARCHIVE/systemd"
-            cp packaging/wattch-powerd.service packaging/wattch-powerd.socket "$ARCHIVE/systemd/"
+            cp packaging/wattch-powerd.service packaging/wattch-powerd.socket \
+              packaging/wattch-powerd.tmpfiles "$ARCHIVE/systemd/"
           fi
           "$ARCHIVE/bin/wattch" version
           tar -czf "$ARCHIVE.tar.gz" "$ARCHIVE"

@@ -308,11 +308,29 @@ The socket is not left to inherited/default permissions:
 - After binding, the daemon explicitly `chmod`s the socket file to **0660**
   (root-writable, group-readable/writable, no world access).
 
-For a shared machine under systemd, `RuntimeDirectory=wattch` (see
-`packaging/wattch-powerd.service`) gives `/run/wattch` mode 0750 owned by
-root; grant a group of trusted local users access via `SocketGroup=` in
-`packaging/wattch-powerd.socket` plus a peer-policy grant (see the next
-subsection) rather than widening the socket's own permissions.
+For a shared machine under systemd, grant a group of trusted local users
+access rather than widening the socket's own permissions. File permissions
+apply to two paths, and each gets its group from a different place:
+
+```text
+/run/wattch/wattch-powerd.sock  0660  SocketGroup= in wattch-powerd.socket
+/run/wattch                     0750  wattch-powerd.tmpfiles, before the socket binds
+                                      Group= in wattch-powerd.service, each daemon start
+```
+
+`SocketGroup=` does not reach the directory. When systemd creates
+`/run/wattch` for the socket unit, it is `root:root`. The service's
+`RuntimeDirectory=wattch` hands it to the service's `User=`/`Group=` every
+time the daemon starts, and `User=root` without `Group=` means `root:root`
+again. With `SocketGroup=` alone, group members cannot traverse
+`/run/wattch`: they can neither connect nor trigger activation, and `wattch
+sources` reports that no socket was found. `Group=wattch` does not widen the
+peer policy: the daemon still runs as uid 0, and its own gid is not admitted.
+
+All of these stay commented out or uninstalled by default. A group grant
+also needs a peer-policy grant (next subsection). The commands, as systemd
+drop-ins, are in
+[Installation](getting-started/installation.md#let-a-user-measure).
 
 ### Peer authentication
 
@@ -331,8 +349,9 @@ accept() time, before any protocol traffic:
   whose supplementary groups include `wattch` will NOT pass the gid
   check. The 0660 socket file permissions and the peer-credential policy
   are both required — file permissions alone no longer grant access;
-  they are necessary but not sufficient. Granting a group means setting
-  `SocketGroup=` (layer 1, honors supplementary groups) **and** adding a
+  they are necessary but not sufficient. Granting a group means the
+  file-permission grant above (layer 1: `SocketGroup=` plus the directory's
+  group, honors supplementary groups) **and** adding a
   peer-policy grant on `ExecStart` (layer 2): `--allow-uid <uid>` per
   user is the reliable mechanism, since `--allow-gid <gid>` only matches
   when the peer's effective gid is that group (e.g. it is their primary

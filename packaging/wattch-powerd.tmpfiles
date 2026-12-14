@@ -1,0 +1,12 @@
+# Install as /etc/tmpfiles.d/wattch-powerd.conf only when you grant a group
+# access to wattch-powerd (access model: see wattch-powerd.service). Create the
+# group first: systemd-tmpfiles fails on this line if "wattch" does not exist.
+#
+# The socket lives in /run/wattch (mode 0750). When systemd creates that
+# directory for wattch-powerd.socket it is root:root: SocketGroup= applies to
+# the socket file only. Group members then cannot reach the socket, so they
+# can neither connect nor trigger activation. This line creates the directory
+# as root:wattch at boot, before the socket unit binds in it. It needs
+# Group=wattch in the service too, or the service's RuntimeDirectory= resets
+# the directory to root:root each time the daemon starts.
+d /run/wattch 0750 root wattch -
