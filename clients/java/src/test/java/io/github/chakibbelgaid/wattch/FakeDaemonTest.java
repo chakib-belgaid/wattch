@@ -222,6 +222,19 @@ class FakeDaemonTest {
     // -- meter ---------------------------------------------------------------------------------
 
     @Test
+    void meterStopReturnsPromptlyWhenTheDaemonIsGone() throws Exception {
+        EnergyMeter meter;
+        try (FakeDaemon daemon = new FakeDaemon()) {
+            meter = new EnergyMeter(config(daemon).interval(Duration.ofSeconds(1)).build());
+            meter.start("phase1");
+        } // closing the fake daemon drops the meter's connection
+        long started = System.nanoTime();
+        assertThrows(WattchException.class, meter::stop);
+        assertTrue(System.nanoTime() - started < TimeUnit.SECONDS.toNanos(1),
+                "stop() waited out the fresh-sample timeout after the connection died");
+    }
+
+    @Test
     void periodicMeterTracesTagsWithoutDoubleCounting() throws Exception {
         try (FakeDaemon daemon = new FakeDaemon()) {
             EnergyMeter meter = new EnergyMeter(config(daemon).interval(Duration.ofMillis(5)).build());

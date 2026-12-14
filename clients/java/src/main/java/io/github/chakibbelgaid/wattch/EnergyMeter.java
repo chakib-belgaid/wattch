@@ -221,7 +221,7 @@ public final class EnergyMeter implements AutoCloseable {
         // all work done before stop(). Without this, phases shorter than the
         // sampling interval would report 0 J; with it they may include up to one
         // extra interval of idle energy instead.
-        waitForFreshSample();
+        waitForFreshSample(active);
         mark(STOP_TAG);
         try {
             stopAck = active.stopCapture(runId);
@@ -307,7 +307,7 @@ public final class EnergyMeter implements AutoCloseable {
         }
     }
 
-    private void waitForFreshSample() {
+    private void waitForFreshSample(WattchClient connected) {
         long intervalNs = config.interval().toNanos();
         long deadline = System.nanoTime() + Math.max(3 * intervalNs, Duration.ofMillis(100).toNanos());
         lock.lock();
@@ -315,11 +315,12 @@ public final class EnergyMeter implements AutoCloseable {
             long seenNs = latestNs;
             while (latestNs <= seenNs) {
                 long remaining = deadline - System.nanoTime();
-                if (remaining <= 0) {
+                if (remaining <= 0 || !connected.isOpen()) {
                     return;
                 }
                 try {
-                    sampled.awaitNanos(remaining);
+                    // Short slices so a failed connection ends the wait early.
+                    sampled.awaitNanos(Math.min(remaining, FIRST_SAMPLE_POLL_NS));
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                     return;
