@@ -72,6 +72,25 @@ describe("wattch-testd integration", { skip: TESTD_SKIP }, () => {
     assert.ok(measured !== null && measured.samples[0]!.energy["cpu/package/0/energy"]! > 0);
   });
 
+  test("the meter's final phase counts every batch queued behind synchronous work", async () => {
+    // ~200 queued batches span several socket reads; the stop marker must
+    // come after all of them, not after the first read.
+    const meter = new EnergyMeter({ socketPath: testd.socketPath, intervalMs: 10 });
+    await meter.start();
+    blockEventLoop(2000);
+    await meter.stop();
+    const batches = Number(meter.stopAck!.batchesSent);
+    assert.ok(batches > 100, `expected a backlog, got ${batches} batches`);
+    // The scenario's package counter ramps 0.42 J per read. The start marker
+    // sits on the first batch (rarely the second, under load).
+    const joules = meter.trace.samples[0]!.energy[PACKAGE]!;
+    const ticks = Math.round(joules / 0.42);
+    assert.ok(
+      ticks >= batches - 2 && ticks <= batches - 1,
+      `final phase covers ${ticks} of ${batches - 1} ticks`,
+    );
+  });
+
   test("the connection is reusable after a capture", async () => {
     const client = await WattchClient.connect({ socketPath: testd.socketPath });
     try {

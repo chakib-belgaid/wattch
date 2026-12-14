@@ -500,16 +500,17 @@ export class EnergyMeter {
     }
     try {
       if (!this.milestoneOnly) {
-        // Wait for one sample taken after this instant so the final marker
-        // covers all work done before stop(). Without this, phases shorter
-        // than the sampling interval would report 0 J; with it they may
-        // include up to one extra interval of idle energy instead.
+        // Wait for one sample newer than any ingested so far before stopping,
+        // so phases shorter than the sampling interval do not report 0 J;
+        // they may include up to one extra interval of idle energy instead.
+        // When synchronous work blocked the event loop, a queued batch
+        // satisfies this, so the last sample can then predate stop() by up
+        // to one interval.
         const seenNs = this.latestNs;
         await this.waitFor(
           () => this.latestNs > seenNs || this.readerError !== null,
           Math.max(3 * this.intervalMs, 100),
         );
-        this.mark("__stop__");
       }
       try {
         const { ack } = await client.stopCapture(this.runId);
@@ -525,10 +526,10 @@ export class EnergyMeter {
       const error = this.takeReaderError();
       throw new WattchError(`capture reader failed: ${error.message}`, { cause: error });
     }
-    if (this.milestoneOnly) {
-      // The closing batch precedes the StopCaptureAck, so it is ingested.
-      this.mark("__stop__");
-    }
+    // Every batch precedes the StopCaptureAck, so the final marker sees all
+    // of them: the milestone closing batch, and any periodic batches still
+    // queued in the socket when the wait above ended.
+    this.mark("__stop__");
   }
 
   private async release(): Promise<void> {
