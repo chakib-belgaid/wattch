@@ -123,7 +123,11 @@ export interface StartCaptureOptions {
 }
 
 export interface StopCaptureOptions {
-  /** Batches tolerated between StopCapture and its ack. Default 64. */
+  /**
+   * Batches tolerated between StopCapture and its ack (default 64), plus one
+   * per interval since the last batch was handled, for batches still queued
+   * in the socket.
+   */
   readonly maxDrainedBatches?: number;
 }
 
@@ -208,6 +212,10 @@ export class WattchClient {
   private stopRequested = false;
   private drainedAfterStop = 0;
   private maxDrainedBatches = CAPTURE_BATCH_SLACK;
+  /** Periodic interval of the active capture (0: milestone-only). */
+  private captureIntervalMs = 0;
+  /** performance.now() when the last raw batch was handled, or the capture started. */
+  private lastRawBatchAt = 0;
   private pendingRawBatches: RawSampleBatch[] = [];
   private pendingEventBatches: EventBatch[] = [];
   private onRawBatch: ((batch: RawSampleBatch) => void) | null = null;
@@ -378,6 +386,8 @@ export class WattchClient {
           this.samplesSeen = 0;
           this.stopRequested = false;
           this.drainedAfterStop = 0;
+          this.captureIntervalMs = intervalMs;
+          this.lastRawBatchAt = performance.now();
           this.pendingRawBatches = [];
           this.pendingEventBatches = [];
           this.onRawBatch = options.onRawBatch ?? null;
@@ -449,9 +459,16 @@ export class WattchClient {
       if (!Number.isInteger(maxDrainedBatches) || maxDrainedBatches < 0) {
         throw new RangeError("maxDrainedBatches must be a non-negative integer");
       }
+      // Batches the daemon sent while synchronous work blocked the event loop
+      // are still queued in the socket and arrive after this request: allow
+      // one per interval since the last batch was handled, on top of the slack.
+      const backlog =
+        this.captureIntervalMs > 0
+          ? Math.ceil((performance.now() - this.lastRawBatchAt) / this.captureIntervalMs)
+          : 0;
       this.stopRequested = true;
       this.drainedAfterStop = 0;
-      this.maxDrainedBatches = maxDrainedBatches;
+      this.maxDrainedBatches = maxDrainedBatches + backlog;
       return this.request(
         FrameKind.STOP_CAPTURE,
         encodeStopCapture(runId),
@@ -645,7 +662,9 @@ export class WattchClient {
 
   private handleRawBatch(batch: RawSampleBatch): void {
     this.validateBatch(batch);
-    if (this.stopRequested) {
+    if (!this.stopRequested) {
+      this.lastRawBatchAt = performance.now();
+    } else {
       this.drainedAfterStop += 1;
       if (this.drainedAfterStop > this.maxDrainedBatches) {
         throw new WattchProtocolError(

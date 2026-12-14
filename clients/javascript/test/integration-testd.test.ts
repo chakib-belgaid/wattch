@@ -45,6 +45,33 @@ describe("wattch-testd integration", { skip: TESTD_SKIP }, () => {
     }
   });
 
+  test("batches queued while synchronous work blocks the event loop still drain on stop", async () => {
+    const client = await WattchClient.connect({ socketPath: testd.socketPath });
+    try {
+      const seen: RawSampleBatch[] = [];
+      await client.startCapture("run-blocked", { intervalMs: 10, onRawBatch: (batch) => seen.push(batch) });
+      blockEventLoop(1500); // ~150 batches pile up in the socket
+      const { ack } = await client.stopCapture("run-blocked");
+      assert.ok(seen.length > 100, `expected the queued batches, got ${seen.length}`);
+      assert.equal(ack.batchesSent, BigInt(seen.length));
+    } finally {
+      await client.close();
+    }
+  });
+
+  test("measureEnergy measures synchronous CPU-bound work", async () => {
+    let trace: EnergyTrace | null = null;
+    const busy = measureEnergy(() => blockEventLoop(1500), {
+      socketPath: testd.socketPath,
+      handler: (t) => {
+        trace = t;
+      },
+    });
+    await busy();
+    const measured = trace as EnergyTrace | null;
+    assert.ok(measured !== null && measured.samples[0]!.energy["cpu/package/0/energy"]! > 0);
+  });
+
   test("the connection is reusable after a capture", async () => {
     const client = await WattchClient.connect({ socketPath: testd.socketPath });
     try {
@@ -212,3 +239,11 @@ describe("wattch-testd integration", { skip: TESTD_SKIP }, () => {
     assert.ok(trace.samples[0]!.estimatedEnergy["gpu/0/power"]! > 0);
   });
 });
+
+/** Synchronous CPU-bound work: the event loop cannot run while it spins. */
+function blockEventLoop(ms: number): void {
+  const until = performance.now() + ms;
+  while (performance.now() < until) {
+    // spin
+  }
+}
