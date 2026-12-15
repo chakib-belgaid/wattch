@@ -1,6 +1,6 @@
 """Electricity Maps carbon-intensity converter for Wattch (needs your own API key).
 
-Converts measured joules into gCO2e/kgCO2e with the carbon intensity that the
+Converts an energy record's joules into gCO2e/kgCO2e with the carbon intensity that the
 Electricity Maps API reports for a zone. The key is read from the
 ``ELECTRICITYMAPS_API_KEY`` environment variable and is never written into a
 conversion record. Wattch does not ship or redistribute Electricity Maps data;
@@ -24,9 +24,9 @@ from pywattch.convert import (
     ConversionError,
     ConversionKind,
     DataSource,
+    EnergyRecord,
     Factor,
     Quantity,
-    require_finite_energy,
 )
 
 __version__ = "0.1.0"
@@ -81,8 +81,8 @@ class ElectricityMapsCarbonConverter:
     def option_names(self) -> frozenset[str]:
         return frozenset({"zone", "datetime", "emission_factor_type", "base_url"})
 
-    def convert(self, energy_j: float, to_unit: str, options: Mapping[str, str]) -> Conversion:
-        energy_j = require_finite_energy(energy_j)
+    def convert(self, record: EnergyRecord, to_unit: str, options: Mapping[str, str]) -> Conversion:
+        energy_j = record.joules
         if to_unit not in GRAMS_PER_UNIT:
             raise ConversionError(f"carbon-electricitymaps produces {sorted(GRAMS_PER_UNIT)}, not {to_unit!r}")
         zone = (options.get("zone") or "").strip()
@@ -154,7 +154,7 @@ class ElectricityMapsCarbonConverter:
         limitations += [
             "Not marginal (consequential) emissions: it does not estimate what a change in "
             "consumption would add to or remove from the grid.",
-            "Covers only the input energy: whatever that measurement excludes (other components, "
+            "Covers only the input energy: whatever its boundary excludes (other components, "
             "power-supply losses, cooling/PUE, network, embodied hardware emissions) is excluded here too.",
             "No uncertainty interval is reported with the value, and none is estimated here.",
         ]
@@ -167,7 +167,6 @@ class ElectricityMapsCarbonConverter:
             applied["base_url"] = base_url
 
         return Conversion(
-            input=Quantity(energy_j, "J"),
             output=Quantity(grams / GRAMS_PER_UNIT[to_unit], to_unit),
             converter=self.name,
             converter_version=self.version,
@@ -192,7 +191,7 @@ class ElectricityMapsCarbonConverter:
                 ),
             ),
             assumptions=(
-                f"The measured energy was drawn from the grid of zone {zone}.",
+                f"The energy was drawn from the grid of zone {zone}.",
                 "Location-based accounting: the zone's consumption mix applies; contracts, "
                 "certificates or on-site generation are not considered.",
             ),

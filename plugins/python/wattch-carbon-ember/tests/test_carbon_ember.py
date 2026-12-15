@@ -6,11 +6,16 @@ from importlib.resources import files
 
 import pytest
 
+from pywattch import EnergyRecord
 from pywattch.convert import ConversionError, ConversionKind, ConverterRegistry
 from pywattch.convert.cli import main
 from wattch_carbon_ember import EmberYearlyCarbonConverter
 
 DATA = files("wattch_carbon_ember").joinpath("data")
+
+
+def measured(joules):
+    return EnergyRecord(joules=joules, boundary="package-0")
 
 
 def test_bundled_table_matches_its_provenance():
@@ -24,7 +29,7 @@ def test_bundled_table_matches_its_provenance():
 
 
 def test_one_kwh_in_france_2024_uses_the_table_value_verbatim():
-    c = EmberYearlyCarbonConverter().convert(3.6e6, "gCO2e", {"country": "fra", "year": "2024"})
+    c = EmberYearlyCarbonConverter().convert(measured(3.6e6), "gCO2e", {"country": "fra", "year": "2024"})
     assert c.kind is ConversionKind.ESTIMATE
     assert c.output.value == pytest.approx(40.48)
     intensity = c.factors[1]
@@ -39,7 +44,7 @@ def test_one_kwh_in_france_2024_uses_the_table_value_verbatim():
 def test_default_year_is_latest_available_and_says_so():
     conv = EmberYearlyCarbonConverter()
     latest = max(r.year for r in conv._data[0]["FRA"])
-    c = conv.convert(3.6e6, "kgCO2e", {"country": "FRA"})
+    c = conv.convert(measured(3.6e6), "kgCO2e", {"country": "FRA"})
     sel = c.factors[1].selection
     assert sel["year"] == str(latest)
     assert sel["year_selection"] == "latest available"
@@ -50,13 +55,13 @@ def test_default_year_is_latest_available_and_says_so():
 def test_missing_country_year_or_option_is_an_error_not_a_guess():
     conv = EmberYearlyCarbonConverter()
     with pytest.raises(ConversionError, match="needs option 'country'"):
-        conv.convert(1.0, "gCO2e", {})
+        conv.convert(measured(1.0), "gCO2e", {})
     with pytest.raises(ConversionError, match="alpha-3"):
-        conv.convert(1.0, "gCO2e", {"country": "FR"})
+        conv.convert(measured(1.0), "gCO2e", {"country": "FR"})
     with pytest.raises(ConversionError, match="No value is interpolated"):
-        conv.convert(1.0, "gCO2e", {"country": "FRA", "year": "1850"})
+        conv.convert(measured(1.0), "gCO2e", {"country": "FRA", "year": "1850"})
     with pytest.raises(ConversionError, match="integer"):
-        conv.convert(1.0, "gCO2e", {"country": "FRA", "year": "last"})
+        conv.convert(measured(1.0), "gCO2e", {"country": "FRA", "year": "last"})
 
 
 def test_tampered_table_is_refused(monkeypatch, tmp_path):
@@ -69,7 +74,7 @@ def test_tampered_table_is_refused(monkeypatch, tmp_path):
     table.write_text(table.read_text().replace("FRA,France,2024,40.480", "FRA,France,2024,4.048"))
     monkeypatch.setattr(mod, "files", lambda _pkg: tmp_path)
     with pytest.raises(ConversionError, match="the data file was modified"):
-        EmberYearlyCarbonConverter().convert(1.0, "gCO2e", {"country": "FRA"})
+        EmberYearlyCarbonConverter().convert(measured(1.0), "gCO2e", {"country": "FRA"})
 
 
 def test_plugin_is_discovered_through_its_entry_point(capsys, tmp_path):
@@ -78,5 +83,7 @@ def test_plugin_is_discovered_through_its_entry_point(capsys, tmp_path):
     cfg.write_text(json.dumps({"carbon-ember": {"country": "FRA", "year": 2024}}))
     assert main(["3600000", "--to", "gCO2e", "--converter", "carbon-ember", "--config", str(cfg), "--json"]) == 0
     record = json.loads(capsys.readouterr().out)
-    assert record["output"]["value"] == pytest.approx(40.48)
-    assert record["kind"] == "ESTIMATE"
+    assert record["joules"] == 3.6e6 and record["kind"] == "MEASURED"
+    conversion = record["conversions"][0]
+    assert conversion["output"]["value"] == pytest.approx(40.48)
+    assert conversion["kind"] == "ESTIMATE"

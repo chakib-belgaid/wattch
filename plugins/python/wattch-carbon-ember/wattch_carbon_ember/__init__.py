@@ -1,6 +1,6 @@
 """Ember yearly carbon-intensity converter for Wattch (offline, bundled data).
 
-Converts measured joules into gCO2e/kgCO2e with a country's yearly average
+Converts an energy record's joules into gCO2e/kgCO2e with a country's yearly average
 lifecycle grid carbon intensity from Ember (via Our World in Data, CC BY 4.0).
 The data ships with the package and is integrity-checked on load; nothing is
 fetched over the network.
@@ -22,9 +22,9 @@ from pywattch.convert import (
     ConversionError,
     ConversionKind,
     DataSource,
+    EnergyRecord,
     Factor,
     Quantity,
-    require_finite_energy,
 )
 
 __version__ = "0.1.0"
@@ -104,8 +104,8 @@ class EmberYearlyCarbonConverter:
             f"(with gaps: {len(years)} years). No value is interpolated."
         )
 
-    def convert(self, energy_j: float, to_unit: str, options: Mapping[str, str]) -> Conversion:
-        energy_j = require_finite_energy(energy_j)
+    def convert(self, record: EnergyRecord, to_unit: str, options: Mapping[str, str]) -> Conversion:
+        energy_j = record.joules
         if to_unit not in GRAMS_PER_UNIT:
             raise ConversionError(f"carbon-ember produces {sorted(GRAMS_PER_UNIT)}, not {to_unit!r}")
         country = options.get("country")
@@ -125,7 +125,6 @@ class EmberYearlyCarbonConverter:
         if year is not None:
             applied["year"] = str(year)
         return Conversion(
-            input=Quantity(energy_j, "J"),
             output=Quantity(grams / GRAMS_PER_UNIT[to_unit], to_unit),
             converter=self.name,
             converter_version=self.version,
@@ -146,7 +145,7 @@ class EmberYearlyCarbonConverter:
                 ),
             ),
             assumptions=(
-                f"The measured energy was drawn from the grid in {row.country}.",
+                f"The energy was drawn from the grid in {row.country}.",
                 "Location-based accounting: the national average mix applies; contracts, "
                 "certificates or on-site generation are not considered.",
             ),
@@ -155,7 +154,7 @@ class EmberYearlyCarbonConverter:
                 "national average, while hourly and regional intensity can differ substantially.",
                 "Not marginal (consequential) emissions: it does not estimate what a change in "
                 "consumption would add to or remove from the grid.",
-                "Covers only the input energy: whatever that measurement excludes (other "
+                "Covers only the input energy: whatever its boundary excludes (other "
                 "components, power-supply losses, cooling/PUE, network, embodied hardware "
                 "emissions) is excluded here too.",
                 "No uncertainty interval is published with the factor, and none is estimated here.",
