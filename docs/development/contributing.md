@@ -48,11 +48,24 @@ clients/python/.venv/bin/python -m pytest clients/python/tests
 cd editors/vscode-energy-tests && npm run build && npm test
 ```
 
-CI (`.github/workflows/ci.yml`) runs the Rust, Python and extension suites on
-every push to `main` and every pull request. The Python job builds
-`wattch-testd` first so the integration tests run against a real daemon instead
-of skipping. Two separate workflows check and publish this documentation
-site (see [Documentation site](./docs-site.md#publishing)).
+CI is split so a pull request only runs the suites its changes can break.
+Every push to `main` runs all of them.
+
+- `ci.yml`: the Rust workspace (format, clippy, tests, packaging), on every
+  pull request except ones that only touch `docs/`, `website/`, `clients/` or
+  `editors/`.
+- `client-python.yml`, `client-java.yml`, `client-javascript.yml`,
+  `client-go.yml`: each client, on pull requests that change that client or
+  `wattch-testd` and the crates and scenarios it uses. Each job builds
+  `wattch-testd` first so the integration tests run against a real daemon
+  instead of skipping.
+- `vscode-extension.yml`: the extension, on pull requests that change it.
+- `macos.yml`: `cargo check` on macOS, only on `main` and by hand (Actions,
+  macOS, Run workflow), because macOS runners are slow to start on pull
+  requests.
+
+Two separate workflows check and publish this documentation site (see
+[Documentation site](./docs-site.md#publishing)).
 
 ## Design rules
 

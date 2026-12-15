@@ -1,0 +1,46 @@
+name: Python client
+
+# Runs on pull requests that change the Python client or what its integration
+# tests run against (wattch-testd and the crates and scenario it uses), and on
+# every push to main.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - "clients/python/**"
+      - "crates/wattch-core/**"
+      - "crates/wattch-protocol/**"
+      - "crates/wattch-daemon/**"
+      - "crates/wattch-testd/**"
+      - "examples/scenarios/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/client-python.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - name: Build wattch-testd (so integration tests run instead of skipping)
+        run: cargo build -p wattch-testd
+      - name: Install Python package + test/build tooling
+        run: pip install -e "clients/python[profiler]" pytest build twine
+      - run: python -m pytest clients/python/tests
+      - run: python -m build clients/python
+      - run: twine check clients/python/dist/*

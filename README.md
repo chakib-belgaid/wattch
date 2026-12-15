@@ -216,7 +216,7 @@ cd editors/vscode-energy-tests && npm run build && npm test
 just test-java test-js test-go   # Java, JavaScript and Go clients
 ```
 
-CI runs the Rust, Python, Java, JavaScript, Go and extension suites on every push to `main` and every pull request.
+CI runs the Rust, Python, Java, JavaScript, Go and extension suites and a macOS build on every push to `main`. A pull request runs only the suites its changes can affect; see [Contributing](docs/development/contributing.md).
 
 ## License
 
