@@ -3,7 +3,8 @@ from __future__ import annotations
 
 from typing import Mapping
 
-from .schema import Conversion, ConversionError, ConversionKind, Factor, Quantity, require_finite_energy
+from ..record import Conversion, ConversionKind, EnergyRecord, Factor, Quantity
+from .schema import ConversionError
 
 JOULES_PER_KWH = 3_600_000.0
 
@@ -32,8 +33,8 @@ class EnergyUnitConverter:
     def option_names(self) -> frozenset[str]:
         return frozenset()
 
-    def convert(self, energy_j: float, to_unit: str, options: Mapping[str, str]) -> Conversion:
-        energy_j = require_finite_energy(energy_j)
+    def convert(self, record: EnergyRecord, to_unit: str, options: Mapping[str, str]) -> Conversion:
+        energy_j = record.joules
         if options:
             raise ConversionError(f"converter 'units' takes no options, got {sorted(options)}")
         try:
@@ -43,7 +44,6 @@ class EnergyUnitConverter:
                 f"unknown energy unit {to_unit!r}; known: {', '.join(ENERGY_UNITS)}"
             ) from None
         return Conversion(
-            input=Quantity(energy_j, "J"),
             output=Quantity(energy_j / joules_per_unit, to_unit),
             converter=self.name,
             converter_version=self.version,
@@ -52,6 +52,6 @@ class EnergyUnitConverter:
             factors=(Factor(f"joules_per_{to_unit}", joules_per_unit, f"J/{to_unit}"),),
             limitations=(
                 "Changes the unit only. The result carries exactly the boundary, "
-                "uncertainty and caveats of the input energy measurement.",
+                "uncertainty and validity of the record it was made from.",
             ),
         )

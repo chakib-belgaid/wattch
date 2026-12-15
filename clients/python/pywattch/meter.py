@@ -24,6 +24,10 @@ from typing import Any, Callable, Iterable
 from ._messages import RawSampleBatch, SourceDescriptor, StopCaptureAck
 from .client import WattchClient
 from .errors import WattchError
+from .record import EnergyKind, EnergyRecord
+
+# Reason carried by records whose joules were integrated from instant power samples.
+INTEGRATED_FROM_INSTANT_POWER = "integrated_from_instant_power"
 
 _ENERGY_UNIT_TO_JOULES = {
     "JOULE": 1.0,
@@ -195,6 +199,31 @@ class EnergySample:
                 )
             return sum(self.energy.values())
         return sum(self.estimated_energy.values())
+
+    def records(self, run_id: str | None = None) -> tuple[EnergyRecord, ...]:
+        """One energy record per domain of this phase (ADR 0006).
+
+        Each domain is its own boundary, so a CPU package and a GPU give two
+        records and nothing is summed. Nested domains (such as RAPL core under
+        package) get their own record too; adding records together is the
+        caller's decision and needs a declared disjoint group. Joules
+        integrated from instant power are marked ``ESTIMATED``.
+        """
+        measured = [
+            EnergyRecord(joules=joules, boundary=domain, run_id=run_id)
+            for domain, joules in self.energy.items()
+        ]
+        estimated = [
+            EnergyRecord(
+                joules=joules,
+                boundary=domain,
+                kind=EnergyKind.ESTIMATED,
+                reasons=(INTEGRATED_FROM_INSTANT_POWER,),
+                run_id=run_id,
+            )
+            for domain, joules in self.estimated_energy.items()
+        ]
+        return (*measured, *estimated)
 
 
 @dataclass(frozen=True)

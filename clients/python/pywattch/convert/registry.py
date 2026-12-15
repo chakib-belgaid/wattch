@@ -5,11 +5,11 @@ unit, the caller must name one.
 """
 from __future__ import annotations
 
-from dataclasses import replace
 from importlib.metadata import entry_points
 from typing import Iterable, Mapping
 
-from .schema import Conversion, ConversionError, Converter
+from ..record import EnergyRecord
+from .schema import ConversionError, Converter
 from .units import EnergyUnitConverter
 
 ENTRY_POINT_GROUP = "wattch.converters"
@@ -77,13 +77,13 @@ class ConverterRegistry:
 
     def convert(
         self,
-        energy_j: float,
+        record: EnergyRecord,
         to_unit: str,
         *,
         converter: str | None = None,
         options: Mapping[str, str] | None = None,
-        input_label: str | None = None,
-    ) -> Conversion:
+    ) -> EnergyRecord:
+        """Return ``record`` with one conversion to ``to_unit`` appended."""
         chosen = self.select(to_unit, converter)
         options = dict(options or {})
         unknown = sorted(set(options) - chosen.option_names())
@@ -92,21 +92,15 @@ class ConverterRegistry:
             raise ConversionError(
                 f"converter {chosen.name!r} does not accept option(s) {unknown}; accepted: {accepted}"
             )
-        result = chosen.convert(energy_j, to_unit, options)
-        if input_label is not None:
-            result = replace(result, input_label=input_label)
-        return result
+        return record.with_conversion(chosen.convert(record, to_unit, options))
 
 
 def convert(
-    energy_j: float,
+    record: EnergyRecord,
     to_unit: str,
     *,
     converter: str | None = None,
     options: Mapping[str, str] | None = None,
-    input_label: str | None = None,
-) -> Conversion:
-    """Convert ``energy_j`` joules to ``to_unit`` using installed converters."""
-    return ConverterRegistry.discover().convert(
-        energy_j, to_unit, converter=converter, options=options, input_label=input_label
-    )
+) -> EnergyRecord:
+    """Convert ``record`` to ``to_unit`` using installed converters."""
+    return ConverterRegistry.discover().convert(record, to_unit, converter=converter, options=options)

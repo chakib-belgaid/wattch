@@ -1,4 +1,4 @@
-"""Reporting-layer conversion of measured energy into other units, with provenance.
+"""Reporting-layer conversion of an energy record into other units, with provenance.
 
 ``pywattch.convert`` holds the interface and the exact energy-unit converter.
 Converters that need external data (for example grid carbon intensity) are
@@ -7,21 +7,21 @@ Nothing here runs in, or is sent to, a Wattch daemon.
 """
 from .cli import format_conversion
 from .registry import ENTRY_POINT_GROUP, ConverterRegistry, convert
-from .schema import (
-    CONVERSION_SCHEMA_VERSION,
+from ..record import (
     Conversion,
-    ConversionError,
     ConversionKind,
-    Converter,
     DataSource,
+    EnergyKind,
+    EnergyRecord,
+    EnergyRecordError,
     Factor,
     Quantity,
-    require_finite_energy,
+    Validity,
 )
+from .schema import ConversionError, Converter
 from .units import ENERGY_UNITS, JOULES_PER_KWH, EnergyUnitConverter
 
 __all__ = [
-    "CONVERSION_SCHEMA_VERSION",
     "ENERGY_UNITS",
     "ENTRY_POINT_GROUP",
     "JOULES_PER_KWH",
@@ -31,10 +31,13 @@ __all__ = [
     "Converter",
     "ConverterRegistry",
     "DataSource",
+    "EnergyKind",
+    "EnergyRecord",
+    "EnergyRecordError",
     "EnergyUnitConverter",
     "Factor",
     "Quantity",
+    "Validity",
     "convert",
     "format_conversion",
-    "require_finite_energy",
 ]
