@@ -10,6 +10,7 @@ on:
   pull_request:
     paths:
       - "clients/python/**"
+      - "plugins/python/**"
       - "crates/wattch-core/**"
       - "crates/wattch-protocol/**"
       - "crates/wattch-daemon/**"
@@ -44,3 +45,23 @@ jobs:
       - run: python -m pytest clients/python/tests
       - run: python -m build clients/python
       - run: twine check clients/python/dist/*
+
+  # Reporting-layer converter plugins. No daemon needed; runs on the oldest
+  # supported Python so plugin code stays 3.10-compatible.
+  converter-plugins:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.10"
+      - name: Install pywattch and both carbon plugins
+        run: >-
+          pip install -e clients/python
+          -e plugins/python/wattch-carbon-ember
+          -e plugins/python/wattch-carbon-electricitymaps
+          pytest build twine
+      - run: python -m pytest clients/python/tests/test_convert.py plugins/python/wattch-carbon-ember/tests plugins/python/wattch-carbon-electricitymaps/tests
+      - run: python -m build plugins/python/wattch-carbon-ember --outdir dist
+      - run: python -m build plugins/python/wattch-carbon-electricitymaps --outdir dist
+      - run: twine check dist/*
