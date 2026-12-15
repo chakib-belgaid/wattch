@@ -119,21 +119,35 @@ for example from Python to the Rust `wattch` binary, without breaking a client.
   stage after the meter runs while the workload is being measured, so the
   record and the converters add nothing to the measured energy.
 
-### 7. Installing a consumer brings what it needs
+### 7. Installation
 
-Installing a consumer should also install the unprivileged parts it depends on,
-so a user installs one thing.
+A user should need as few install commands as possible, and none of them may
+hide a privileged action.
+
+- **System packages carry the binaries and the daemon.** Packages for system
+  package managers, such as apt and Homebrew, install `wattch`,
+  `wattch-powerd`, `wattch-testd` and `wattch-mcp`, the service definition and
+  the `wattch` group. A system package manager already runs with privilege, so
+  installing the package is the one explicit privileged step. A user never
+  copies binaries or unit files by hand.
+- **Language clients stay pure.** `pywattch` and the other clients bundle no
+  binary. A client that finds no daemon, or needs `wattch` and does not find it
+  on `PATH`, names the system command to run.
+- **A binary package on PyPI or npm is deferred, not rejected.** It is worth
+  building once a client has to call the `wattch` binary, which no client does
+  today.
+
+Order of work: a `.deb` attached to the GitHub Release, which needs no registry
+account and no signing key; then a Homebrew tap; then an apt repository, so the
+package installs by name.
 
 Two limits apply:
 
-- An unprivileged package manager cannot install the privileged daemon, and
-  `AGENTS.md` keeps that boundary architectural. Setting up `wattch-powerd`
-  stays one explicit privileged step, done once. A consumer that finds no
-  daemon names the command to run.
-- Not every ecosystem can ship a binary with a library. Where it cannot, the
-  consumer looks for `wattch` on `PATH` and gives the same kind of error.
-
-How each package delivers the binary is not decided here.
+- A language package manager cannot call a system one. Installing a client does
+  not install the daemon, so two commands remain: the system package, then the
+  client.
+- macOS has no service definition yet. `packaging/` holds systemd units only,
+  so a Homebrew package needs a launchd one first.
 
 ## Build order
 
@@ -169,5 +183,6 @@ Negative:
 - A pipeline engine, or any file in which users wire stages together.
 - An external power meter backend.
 - Energy test runners for languages other than Python.
-- Packaging mechanics for section 7.
+- Building the system packages of section 7. They belong to the release
+  pipeline and get their own change.
 - Any change to `wattch-powerd` or the wire protocol.
