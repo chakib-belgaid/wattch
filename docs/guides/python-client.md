@@ -36,8 +36,8 @@ python3 -m venv .venv
 # 0.4.0 0.4.0
 ```
 
-The `profiler` extra installs `pyinstrument>=4.6`; `dev` installs `pytest>=8`
-and `pyinstrument>=4.6`. `import pywattch` works without either:
+The `profiler` extra installs `pyinstrument>=5.0`; `dev` installs `pytest>=8`
+and `pyinstrument>=5.0`. `import pywattch` works without either:
 `EnergyProfiler` is imported lazily on first use. The install also adds the
 `wattch-energytest` and `wattch-impact` console scripts.
 

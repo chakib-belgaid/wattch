@@ -35,6 +35,9 @@ Extras:
 
 - `pywattch.profiler.EnergyProfiler` — pyinstrument call-tree profiling with
   proportional energy attribution (install with `pip install pywattch[profiler]`).
+- `pywattch.pyinstrument_renderer.EnergyRenderer` — the same attribution as a
+  pyinstrument renderer:
+  `pyinstrument -r pywattch.pyinstrument_renderer.EnergyRenderer app.py`.
 - `python -m pywattch.energytest` — discover and run energy tests
   (unit tests that assert on joules), used by the VSCode Energy Tests
   extension.
