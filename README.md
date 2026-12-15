@@ -31,7 +31,7 @@ What did this software version cause the system to do?
 
 That covers direct energy and runtime, and over time wakeups, C-state behaviour, scheduling effects, idle recovery, and AI-specific spans such as requests, tokens, tool calls and agent steps.
 
-> **Status: v0.5.3, active development.** Protocol v0.4.0 (with daemon-stamped events, milestone-only capture via `--interval-ms 0`, daemon-tracked RAPL `wrap_count`, and per-capture cgroup/C-state telemetry per ADR 0004), the `linux-rapl`, `linux-perf-rapl`, `nvidia-nvml`, `apple-powermetrics`, Linux OS telemetry, and `synthetic` backends, the `wattch` CLI (`sources`, `capture`, `run`, `inspect`, `validate`), `wattch-mcp`, `pywattch`, `wattch-impact`, and the Java, JavaScript and Go clients work end to end. APIs and the wire format may still change before v1.0.
+> **Status: v0.6.0, active development.** Protocol v0.4.0 (with daemon-stamped events, milestone-only capture via `--interval-ms 0`, daemon-tracked RAPL `wrap_count`, and per-capture cgroup/C-state telemetry per ADR 0004), the `linux-rapl`, `linux-perf-rapl`, `nvidia-nvml`, `apple-powermetrics`, Linux OS telemetry, and `synthetic` backends, the `wattch` CLI (`sources`, `capture`, `run`, `inspect`, `validate`), `wattch-mcp`, `pywattch`, `wattch-impact`, `wattch-convert`, and the Java, JavaScript and Go clients work end to end. APIs and the wire format may still change before v1.0.
 
 ### Research heritage
 
@@ -52,6 +52,7 @@ wattch-powerd                   wattch CLI
   reads RAPL counters    ──▶    pywattch (pyJoules-style API)
   timestamps + batches          energy profiler (pyinstrument)
   serves a Unix socket          energy tests + VSCode extension
+                                wattch-convert (kWh, gCO2e)
 ```
 
 Your code, your tests and your profiler never run as root.
@@ -74,7 +75,7 @@ Every tagged release ships all of these at the same version. Pick what you need:
 Release archives exist for `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu` (glibc 2.35+) and `aarch64-apple-darwin`. Each holds `bin/`, `LICENSE`, and on Linux the systemd units. `SHA256SUMS` covers every file on the release page.
 
 ```bash
-VERSION=0.5.3
+VERSION=0.6.0
 TARGET=x86_64-unknown-linux-gnu
 curl -LO "https://github.com/chakib-belgaid/wattch/releases/download/v$VERSION/wattch-$VERSION-$TARGET.tar.gz"
 tar -xzf "wattch-$VERSION-$TARGET.tar.gz"
@@ -162,6 +163,13 @@ cargo run -p wattch-testd -- --scenario examples/scenarios/laptop_cpu_gpu_nested
 
 **Raw evidence first.** Every sample belongs to a source descriptor that says what the value means (unit, counter vs. instant, hierarchy, wrap range). Traces are written as replayable artifacts, so analysis can be re-run later.
 
+**One energy record after the meter.** A result is joules for one boundary, with whether it was measured or estimated and its validity verdict. The impact estimator and the converters are optional, and each is written once and reached by a command that reads and writes that record as JSON. There is no pipeline to configure. Rationale: [docs/decisions/0006-energy-record-and-optional-stages.md](docs/decisions/0006-energy-record-and-optional-stages.md).
+
+```text
+producers -> wattch-powerd -> meter -> [impact estimator] -> [converter] -> consumers -> presentation
+backends     raw samples      joules   optional              optional       clients      mcp, vscode, cli
+```
+
 **Protocol first.** Protocol v0.4.0 runs over local Unix sockets (binary frames, JSON payloads, daemon-stamped events, milestone-only capture with `interval_ms = 0`, sibling `wrap_count` tracking, and v0.1/v0.2 trace readability). Rules and invariants: [docs/protocol-v0.md](docs/protocol-v0.md); schema draft: [proto/wattch/v0/wattch.proto](proto/wattch/v0/wattch.proto); rationale: [docs/decisions/0001-protocol-first.md](docs/decisions/0001-protocol-first.md), [docs/decisions/0002-perf-rapl-and-fixed-point-unit.md](docs/decisions/0002-perf-rapl-and-fixed-point-unit.md), and [docs/decisions/0003-milestone-mode-and-wrap-count.md](docs/decisions/0003-milestone-mode-and-wrap-count.md).
 
 ## Repository layout
@@ -175,7 +183,8 @@ crates/wattch-testd      deterministic daemon serving scenario files
 crates/wattch-cli        `wattch` CLI: sources, capture, run, inspect, validate, version
 crates/wattch-mcp        unprivileged MCP stdio adapter for local coding agents (see docs/mcp.md)
 
-clients/python           pywattch: client, pyJoules-style API, handlers, profiler, energy tests
+clients/python           pywattch: client, pyJoules-style API, handlers, profiler, energy tests, energy record, converters
+plugins/python           converter plugins: wattch-carbon-ember, wattch-carbon-electricitymaps
 clients/java             Java client: meter, handlers, Energy.measure/wrap, EnergyContext
 clients/javascript       Node.js client (wattch-client): meter, handlers, measureEnergy, withEnergyContext
 clients/go               Go client: meter, handlers, Measure/MeasureValue/Wrap
@@ -194,6 +203,8 @@ website/                 Docusaurus site, Research Impact page, verified bibliog
 GPU / NPU acquisition beyond NVIDIA (AMD, Intel, NPUs)
 PowerAPI / HWPC Sensor adapters
 impact estimator daemon (`wattch-impactd`) and benchmark statistics
+impact estimator emitting the energy record; energy records in the Java, JavaScript and Go clients
+one shared meter in place of the four per-client meters
 HTML reports, cluster coordination
 ```
 

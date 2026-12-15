@@ -79,6 +79,11 @@ pointing at `clients/go`.
 
 - **Not ported:** the energy profiler, energy tests and the impact estimator
   stay Python-only.
+- **Converters are not ported, on purpose.** A converter is written once and
+  reached through the `wattch-convert` command, which takes a number of joules
+  or an energy record as JSON and returns the record as JSON. These clients do
+  not build energy records yet. See
+  [Converting energy](./converting-energy.md).
 - **No pull API.** There is no `read_batch`/`stream`: during a capture one
   reader owns the socket and hands batches to a callback. A one-call
   `capture(duration)` covers the common case.

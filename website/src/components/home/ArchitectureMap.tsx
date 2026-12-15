@@ -80,7 +80,19 @@ const nodes: ArchNode[] = [
   {
     id: 'pywattch', label: 'Python client', code: 'pywattch', column: 'consumers', runsAs: 'your user', status: 'implemented',
     detail: <>Protocol client and a pyJoules-style <code>EnergyMeter</code>, decorator and context manager. Computes joules client-side and never double-counts nested domains.</>,
-    to: '/docs/guides/python-client', links: ['protocol', 'profiler', 'energytests', 'impact'],
+    to: '/docs/guides/python-client', links: ['protocol', 'profiler', 'energytests', 'impact', 'record'],
+  },
+  {
+    id: 'record', label: 'Energy record', code: 'EnergyRecord', column: 'consumers', runsAs: 'your user', status: 'implemented',
+    statusNote: 'Produced by the Python meter. The impact estimator and the Java, JavaScript and Go clients do not emit it yet.',
+    detail: <>One result as versioned JSON: joules for one boundary, measured or estimated, its uncertainty and validity verdict, and every conversion made from it. A CPU package and a GPU give two records, and nothing sums them.</>,
+    to: '/docs/decisions/0006-energy-record-and-optional-stages', links: ['pywattch', 'convert'],
+  },
+  {
+    id: 'convert', label: 'Converters', code: 'wattch-convert', column: 'consumers', runsAs: 'your user', status: 'implemented',
+    statusNote: 'Optional. The Electricity Maps plugin is tested against recorded responses only, not the live API.',
+    detail: <>Turn a record into kWh or a carbon estimate after the run. Each conversion lists its factors, sources, licences and what the number does not claim, and it cannot change the value or the verdict it converts.</>,
+    to: '/docs/guides/converting-energy', links: ['record'],
   },
   {
     id: 'clients', label: 'Java, JavaScript, Go', code: 'wattch-client', column: 'consumers', runsAs: 'your user', status: 'implemented',
@@ -226,7 +238,8 @@ export default function ArchitectureMap(): ReactNode {
 
         <p className={styles.archFootnote}>
           Not built yet, by design kept outside the daemon: GPU and NPU backends beyond NVIDIA, PowerAPI
-          and HWPC Sensor adapters, an impact-estimator daemon, HTML reports and cluster coordination.
+          and HWPC Sensor adapters, an impact-estimator daemon, one shared meter for every client, HTML
+          reports and cluster coordination.
           See <Link to="/docs/intro#what-wattch-is-not-yet">what Wattch is not (yet)</Link>.
         </p>
       </div>

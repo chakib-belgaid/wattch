@@ -27,7 +27,7 @@ Each holds `bin/`, `LICENSE` and, on Linux, the systemd units in
 `systemd/`. Verify downloads against `SHA256SUMS` on the same page.
 
 ```bash
-VERSION=0.5.3
+VERSION=0.6.0
 TARGET=x86_64-unknown-linux-gnu
 curl -LO "https://github.com/chakib-belgaid/wattch/releases/download/v$VERSION/wattch-$VERSION-$TARGET.tar.gz"
 tar -xzf "wattch-$VERSION-$TARGET.tar.gz"
@@ -102,12 +102,17 @@ python3 -m venv .venv
 
 | Extra | Adds |
 | --- | --- |
-| *(none)* | client, `EnergyMeter`, handlers, energy tests, impact estimator |
+| *(none)* | client, `EnergyMeter`, handlers, energy tests, impact estimator, energy records, `wattch-convert` |
 | `profiler` | `pyinstrument`, for the [energy profiler](../guides/profiler.md) |
 | `dev` | `pytest` and `pyinstrument`, for running the test suite |
 
-The package also installs two console scripts: `wattch-energytest` and
-`wattch-impact`. See the [Python client guide](../guides/python-client.md).
+The package also installs three console scripts: `wattch-energytest`,
+`wattch-impact` and `wattch-convert`. See the
+[Python client guide](../guides/python-client.md).
+
+The carbon converters are separate, optional packages in `plugins/python`:
+`wattch-carbon-ember` and `wattch-carbon-electricitymaps`. Nothing else needs
+them. See [Converting energy](../guides/converting-energy.md).
 
 ### Java, JavaScript and Go clients
 
