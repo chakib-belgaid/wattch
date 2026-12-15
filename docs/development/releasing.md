@@ -62,7 +62,7 @@ crates.io    PyPI       npm    Maven Central   Go module tag   VS Code Marketpla
    clients/go/client.go                      Version
    ```
 
-   If the minor version changes (0.5 → 0.6), also update the `version = "0.5.0"`
+   If the minor version changes (0.6 → 0.7), also update the `version = "0.6.0"`
    requirements on the `wattch-*` path dependencies in `Cargo.toml` and
    `crates/wattch-mcp/Cargo.toml`, then run `cargo build` so `Cargo.lock`
    follows.

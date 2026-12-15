@@ -10,7 +10,7 @@ readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "Apache-2.0 AND CC-BY-4.0" }
 authors = [{ name = "Mohammed Chakib Belgaid" }]
-dependencies = ["pywattch"]
+dependencies = ["pywattch>=0.6.0"]
 
 [project.entry-points."wattch.converters"]
 carbon-ember = "wattch_carbon_ember:EmberYearlyCarbonConverter"

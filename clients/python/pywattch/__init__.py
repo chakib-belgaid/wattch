@@ -32,7 +32,7 @@ from .meter import (
 )
 from .record import EnergyKind, EnergyRecord, EnergyRecordError, Validity
 
-__version__ = "0.5.3"
+__version__ = "0.6.0"
 
 __all__ = [
     "DEFAULT_SOCKET_PATH",
