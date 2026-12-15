@@ -218,16 +218,6 @@ just test-java test-js test-go   # Java, JavaScript and Go clients
 
 CI runs the Rust, Python, Java, JavaScript, Go and extension suites on every push to `main` and every pull request.
 
-### Releasing
-
-Bump the version in `Cargo.toml`, `clients/python/pyproject.toml`, `clients/python/pywattch/__init__.py`, `clients/python/pywattch/client.py` and `editors/vscode-energy-tests/package.json`, merge, then push a tag:
-
-```bash
-git tag v0.5.0 && git push origin v0.5.0
-```
-
-[`release.yml`](.github/workflows/release.yml) checks that all versions match the tag, builds the binaries, wheel, sdist and `.vsix`, creates the GitHub Release with `SHA256SUMS`, then publishes to crates.io, PyPI, the VS Code Marketplace and Open VSX. Running the workflow by hand builds everything without publishing. One-time registry setup: [docs/development/releasing.md](docs/development/releasing.md).
-
 ## License
 
 Licensed under the Apache License, Version 2.0 ([LICENSE](LICENSE) or http://www.apache.org/licenses/LICENSE-2.0).
