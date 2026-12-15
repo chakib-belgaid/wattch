@@ -1,0 +1,24 @@
+name: macOS
+
+# Release binaries ship for Apple Silicon; keep the workspace compiling there.
+# macOS runners are slow to get on pull requests, so this runs after merge to
+# main, and by hand on any branch (Actions -> macOS -> Run workflow).
+# release.yml builds the macOS binaries again for every tag.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo check --workspace --all-targets --locked

@@ -1,0 +1,49 @@
+name: Go client
+
+# Runs on pull requests that change the Go client or what its integration
+# tests run against (wattch-testd and the crates and scenario it uses), and on
+# every push to main.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - "clients/go/**"
+      - "crates/wattch-core/**"
+      - "crates/wattch-protocol/**"
+      - "crates/wattch-daemon/**"
+      - "crates/wattch-testd/**"
+      - "examples/scenarios/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/client-go.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  go:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-go@v6
+        with:
+          go-version: stable
+          # Standard library only: there is no go.sum to key a cache on.
+          cache: false
+      - name: Build wattch-testd (so integration tests run instead of skipping)
+        run: cargo build -p wattch-testd
+      - working-directory: clients/go
+        run: test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
+      - working-directory: clients/go
+        run: go vet ./...
+      - working-directory: clients/go
+        run: go test -race ./...

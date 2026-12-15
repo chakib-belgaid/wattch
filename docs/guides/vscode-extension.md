@@ -40,7 +40,7 @@ To try it, open the folder in VS Code and press F5. This starts an Extension Dev
 
 Released versions are on the VS Code Marketplace and Open VSX, and every [GitHub Release](https://github.com/chakib-belgaid/wattch/releases/latest) carries the `.vsix`. Install a `.vsix` with **Extensions: Install from VSIX…** or `code --install-extension <file>.vsix`.
 
-To package it yourself (Node 22+ for `vsce`), run `npx @vscode/vsce package --no-dependencies`. The `vscode:prepublish` script compiles `out/` first; `.vscodeignore` keeps sources and tests out of the package. CI packages the extension on every pull request; see [Releasing](../development/releasing.md).
+To package it yourself (Node 22+ for `vsce`), run `npx @vscode/vsce package --no-dependencies`. The `vscode:prepublish` script compiles `out/` first; `.vscodeignore` keeps sources and tests out of the package. CI packages the extension on every pull request that changes it; see [Releasing](../development/releasing.md).
 
 ## The Energy Tests view
 
@@ -129,7 +129,7 @@ The tests in `test/` use `node:test`, have no VS Code dependency, and mock `chil
 - whether `--socket` is passed (`runner.test.ts`);
 - impact record, compare and status parsing, HTML escaping, the exact CLI flags sent, and how failed workloads are displayed (`impact.test.ts`).
 
-CI runs `npm ci` and `npm test` on Node 20. `just test-ext` runs `npm test` locally.
+CI (`vscode-extension.yml`) runs `npm ci` and `npm test` on Node 22. `just test-ext` runs `npm test` locally.
 
 :::note
 Numbers from the synthetic backend are plausible but fake. They are good for checking the UI and wiring, and meaningless for claims. Energy-test boundaries are quantized to the sampling interval. See [Energy tests](../energy-tests.md) for the measurement semantics and [Impact estimator](./impact-estimator.md) for what an impact record does and does not claim.
