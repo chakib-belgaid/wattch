@@ -2,9 +2,11 @@
 
 ## Status
 
-Proposed, 2026-12-15. Nothing described here is built.
+Accepted, 2026-12-15. Step 1 of the build order is implemented: the record
+(`pywattch.record`), the converters and the `wattch-convert` command. Steps 2
+and 3 are not built.
 
-It replaces the converter interface drafted in
+The record replaces the converter interface drafted in
 [pull request 41](https://github.com/chakib-belgaid/wattch/pull/41), which took
 a bare number of joules as input.
 
@@ -86,8 +88,10 @@ The record belongs to the interpretation layer. It never enters
   `kind: ESTIMATED`. It is a second way to produce a record, not a transformer
   of one, because it needs more than a joules total
   ([ADR 0004](0004-cgroup-telemetry-and-impact-estimator.md)).
-- A converter takes a record and returns the same record with one conversion
-  appended. It is the only stage with a record on both sides.
+- A converter takes a record and the result is the same record with one
+  conversion appended. It is the only stage with a record on both sides. A
+  converter plugin only reads the record and returns the conversion, so it
+  cannot change the joules, the boundary or the validity verdict.
 
 There is no common `Stage` type, no stage registry and no pipeline
 configuration file. The line in section 1 is how the data flows, not a

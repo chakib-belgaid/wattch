@@ -61,7 +61,7 @@ jobs:
           -e plugins/python/wattch-carbon-ember
           -e plugins/python/wattch-carbon-electricitymaps
           pytest build twine
-      - run: python -m pytest clients/python/tests/test_convert.py plugins/python/wattch-carbon-ember/tests plugins/python/wattch-carbon-electricitymaps/tests
+      - run: python -m pytest clients/python/tests/test_record.py clients/python/tests/test_convert.py plugins/python/wattch-carbon-ember/tests plugins/python/wattch-carbon-electricitymaps/tests
       - run: python -m build plugins/python/wattch-carbon-ember --outdir dist
       - run: python -m build plugins/python/wattch-carbon-electricitymaps --outdir dist
       - run: twine check dist/*
