@@ -36,6 +36,7 @@ const sidebars: SidebarsConfig = {
         'guides/vscode-extension',
         'guides/profiler',
         'guides/impact-estimator',
+        'guides/converting-energy',
         {type: 'doc', id: 'mcp', label: 'MCP adapter for agents'},
         'guides/deterministic-testing',
       ],

@@ -16,6 +16,10 @@ test-python:
     cargo build -p wattch-testd
     clients/python/.venv/bin/python -m pytest clients/python/tests
 
+# Assumes the plugins are installed in the same venv (see plugins/python/README.md).
+test-plugins:
+    clients/python/.venv/bin/python -m pytest plugins/python/wattch-carbon-ember/tests plugins/python/wattch-carbon-electricitymaps/tests
+
 test-java:
     cargo build -p wattch-testd
     cd clients/java && mvn -q verify
