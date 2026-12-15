@@ -119,6 +119,11 @@ const config: Config = {
           label: 'Decisions',
         },
         {
+          to: '/research-impact',
+          label: 'Research Impact',
+          position: 'left',
+        },
+        {
           href: repoUrl,
           label: 'GitHub',
           position: 'right',
@@ -149,6 +154,7 @@ const config: Config = {
         {
           title: 'Project',
           items: [
+            {label: 'Research Impact', to: '/research-impact'},
             {label: 'GitHub', href: repoUrl},
             {label: 'Issues', href: `${repoUrl}/issues`},
             {label: 'Contributing', to: '/docs/development/contributing'},
