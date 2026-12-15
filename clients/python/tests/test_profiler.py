@@ -1,8 +1,10 @@
+import re
 import time
 
 import pytest
 
 from conftest import DRAM_DESCRIPTOR, MICROJOULE_DESCRIPTOR, FakeDaemon
+from pywattch.errors import WattchError
 from pywattch.profiler import (
     EnergyProfiler,
     FrameEnergy,
@@ -97,6 +99,39 @@ class TestEnergyProfilerIntegration:
         assert report["attribution"] == "time_share_estimate"
         assert report["total_joules"] == pytest.approx(ep.total_joules)
         assert report["root"]["children"], "expected at least one profiled frame"
+
+    def test_render_text_uses_pyinstrument_processing(self, fake_daemon):
+        def spin():
+            busy_wait(0.002)
+
+        def many_calls():
+            for _ in range(40):
+                spin()
+
+        with EnergyProfiler(fake_daemon.socket_path, interval_ms=5) as ep:
+            many_calls()
+
+        text = ep.render_text()
+        # The raw tree has one `spin` row per sampled call; pyinstrument's
+        # processors merge repeated calls into a single row.
+        assert sum(" spin " in line for line in text.splitlines()) == 1
+        # The banner names the caller, not pywattch's own module. (The tree
+        # itself may show EnergyProfiler.__exit__ if a sample lands in it.)
+        banner = next(line for line in text.splitlines() if "Profile at" in line)
+        assert "test_profiler.py" in banner
+        assert "pywattch" not in banner
+        assert f"Energy: {ep.total_joules:.4f} J" in text
+
+    def test_render_text_passes_console_options(self, fake_daemon):
+        with EnergyProfiler(fake_daemon.socket_path, interval_ms=5) as ep:
+            busy_wait(0.05)
+        text = ep.render_text(time="percent_of_total")
+        assert re.search(r"\d+\.\d% .*busy_wait", text)
+
+    def test_render_text_before_a_run_raises(self, fake_daemon):
+        ep = EnergyProfiler(fake_daemon.socket_path, interval_ms=5)
+        with pytest.raises(WattchError, match="not finished a run"):
+            ep.render_text()
 
     def test_nested_rapl_children_are_not_double_counted(self):
         # Package with core and DRAM children: the children's energy is

@@ -11,6 +11,7 @@ Requires the `profiler` extra: ``pip install pywattch[profiler]``.
 
 from __future__ import annotations
 
+import inspect
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -125,6 +126,13 @@ def _convert_pyinstrument_frame(frame) -> FrameEnergy:
     )
 
 
+def _first_frame_outside_this_module():
+    frame = inspect.currentframe()
+    while frame is not None and frame.f_code.co_filename == __file__:
+        frame = frame.f_back
+    return frame
+
+
 class EnergyProfiler:
     """Profile Python code and attribute measured energy to its call tree.
 
@@ -153,6 +161,7 @@ class EnergyProfiler:
         self._profiler = Profiler(interval=profiler_interval_s, async_mode="disabled")
         self._meter = EnergyMeter(socket_path=socket_path, interval_ms=interval_ms)
         self._root: FrameEnergy | None = None
+        self._session = None
         self._energy_by_domain: dict[str, float] = {}
         self._total_joules = 0.0
         self._duration_s = 0.0
@@ -162,9 +171,12 @@ class EnergyProfiler:
 
     def start(self) -> None:
         self._root = None
+        self._session = None
         self._meter.start(tag="profile")
         self._started_at = time.perf_counter()
-        self._profiler.start()
+        # Like pyinstrument's own context manager, name the user's code (not
+        # this module) as the place the profile started.
+        self._profiler.start(caller_frame=_first_frame_outside_this_module())
 
     def stop(self) -> None:
         self._profiler.stop()
@@ -176,6 +188,7 @@ class EnergyProfiler:
         )
 
         session = self._profiler.last_session
+        self._session = session
         root_frame = session.root_frame() if session else None
         if root_frame is None:
             self._root = FrameEnergy(
@@ -211,17 +224,31 @@ class EnergyProfiler:
             raise WattchError("profiler has not finished a run yet")
         return self._root
 
-    def render_text(self, min_fraction: float = 0.001) -> str:
-        header = (
-            f"Energy profile: {self.total_joules:.4f} J over "
-            f"{self._duration_s:.3f} s "
-            f"(attribution: {ATTRIBUTION_LABEL}, not a per-function measurement)\n"
-            + "\n".join(
-                f"  {domain}: {joules:.4f} J"
-                for domain, joules in sorted(self._energy_by_domain.items())
-            )
+    def render_text(self, min_fraction: float = 0.001, **console_options: Any) -> str:
+        """Render the run with pyinstrument's console renderer, in joules.
+
+        The tree goes through pyinstrument's processors (repeated calls
+        merged, library frames grouped). Frames below `min_fraction` of the
+        root's time are hidden (pyinstrument's ``filter_threshold``).
+        `console_options` go to pyinstrument's `ConsoleRenderer`, e.g.
+        ``color=True``, ``unicode=True``, ``flat=True`` or
+        ``time="percent_of_total"``.
+        """
+        from .pyinstrument_renderer import JoulesRenderer
+
+        if self._session is None:
+            raise WattchError("profiler has not finished a run yet")
+        processor_options = {
+            **console_options.pop("processor_options", {}),
+            "filter_threshold": min_fraction,
+        }
+        renderer = JoulesRenderer(
+            total_joules=self.total_joules,
+            energy_by_domain=self._energy_by_domain,
+            processor_options=processor_options,
+            **console_options,
         )
-        return header + "\n\n" + render_frame_tree(self.root, min_fraction)
+        return renderer.render(self._session)
 
     def to_dict(self) -> dict[str, Any]:
         return {

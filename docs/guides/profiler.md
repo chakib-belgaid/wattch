@@ -81,21 +81,23 @@ the latest run.
 
 ## Output
 
-`render_text(min_fraction=0.001)` returns a header and a pyinstrument-style
-tree. Saved as `app.py` and run against the synthetic daemon (synthetic
-values, not a real measurement), the example above prints:
+`render_text(min_fraction=0.001, **console_options)` renders the run with
+pyinstrument's console renderer, in joules: the same renderer as
+[the pyinstrument command line](#from-the-pyinstrument-command-line). Saved as
+`app.py` and run against the synthetic daemon (synthetic values, not a real
+measurement), the example above prints, after the pyinstrument banner:
 
 ```text
-Energy profile: 6.2253 J over 0.484 s (attribution: time_share_estimate, not a per-function measurement)
-  cpu/package/0/core/energy: 3.3155 J
-  cpu/package/0/dram/energy: 0.8731 J
-  cpu/package/0/energy: 6.2253 J
+Energy: 4.9198 J (attribution: time_share_estimate, not a per-function measurement)
+  cpu/package/0/core/energy: 2.6146 J
+  cpu/package/0/dram/energy: 0.6889 J
+  cpu/package/0/energy: 4.9198 J
 
-    6.2253 J 100.0%  <module>  (app.py:1)
-    6.2253 J 100.0%    main  (app.py:19)
-    3.5257 J  56.6%      compute  (app.py:12)
-    1.4096 J  22.6%      parse  (app.py:5)
-    1.2900 J  20.7%      sleep  (<built-in>:0)
+4.9198 J <module>  app.py:1
+`- 4.9198 J main  app.py:19
+   |- 2.4503 J compute  app.py:12
+   |- 1.3303 J sleep  <built-in>
+   `- 1.1391 J parse  app.py:5
 ```
 
 The same tree drawn as an icicle, where width is attributed joules (from a
@@ -107,31 +109,43 @@ separate run of the same program, so the numbers differ slightly):
 *Synthetic backend: attribution follows time share, so on synthetic counters the
 widths reflect wall time only.*
 
-The header gives the total, the profiled wall-clock time and the joules of each
-domain. The total counts only top-level domains: the core and DRAM zones are
-children of the package zone, so here the total equals the package zone. Each tree line gives the joules attributed to the frame and its
-callees, the share of the root, the function and its `file:line`. Children are
-sorted by joules; frames below `min_fraction` of the root's joules are hidden.
+The pyinstrument banner gives the profiled wall-clock time, the sample count
+and the place the profile started. The energy header gives the total and the
+joules of each domain. The total counts only top-level domains: the core and
+DRAM zones are children of the package zone, so here the total equals the
+package zone. Each tree line gives the joules attributed to the frame and its
+callees, the function and its `file:line`. The tree goes through pyinstrument's
+processors: repeated calls are merged and library frames are grouped. Frames
+below `min_fraction` of the root's time are hidden (pyinstrument's
+`filter_threshold`).
+
+`console_options` go to pyinstrument's `ConsoleRenderer`: for example
+`time="percent_of_total"` prints each frame's share instead of joules, and
+`unicode=True`, `color=True` or `flat=True` work as in pyinstrument.
+
+`to_dict()` and `ep.root` keep pyinstrument's raw tree instead, without the
+processors and without `min_fraction`, so the machine-readable output loses
+no frames.
 
 `to_dict()` returns the same run as plain values (tree trimmed here):
 
 ```json
 {
-  "total_joules": 6.22535,
-  "duration_s": 0.484314028,
+  "total_joules": 4.919763,
+  "duration_s": 0.3708503530000371,
   "energy_by_domain": {
-    "cpu/package/0/energy": 6.22535,
-    "cpu/package/0/core/energy": 3.315539,
-    "cpu/package/0/dram/energy": 0.873103
+    "cpu/package/0/energy": 4.919763,
+    "cpu/package/0/core/energy": 2.6145709999999998,
+    "cpu/package/0/dram/energy": 0.688879
   },
   "attribution": "time_share_estimate",
   "root": {
     "function": "<module>",
     "location": "app.py:1",
-    "time_s": 0.48390500099999656,
+    "time_s": 0.37056196899993665,
     "self_time_s": 0.0,
     "self_joules": 0.0,
-    "total_joules": 6.225349999999999,
+    "total_joules": 4.919763,
     "children": ["... same keys, recursively ..."]
   }
 }
@@ -170,11 +184,9 @@ Energy: 0.0440 J (attribution: time_share_estimate, not a per-function measureme
 ```
 
 The pyinstrument banner (duration, samples, CPU time) comes before these
-lines. The attribution is the same time-share estimate as `EnergyProfiler`,
-but the tree is pyinstrument's console tree after its processors: library
-frames are grouped and repeated calls are merged. pyinstrument's own options
-still apply: `--show`, `--hide`, `-p flat`, `-p time=percent_of_total`, colour
-and unicode.
+lines. The attribution and the tree are the same as
+`EnergyProfiler.render_text()`. pyinstrument's own options still apply:
+`--show`, `--hide`, `-p flat`, `-p time=percent_of_total`, colour and unicode.
 
 Wattch options go through `-p`:
 
@@ -219,8 +231,10 @@ renderer per run.
 
 The module also exposes the pieces separately:
 `attribute_energy(root, total_joules)`, `render_frame_tree(root, min_fraction=0.001)`
-and the `FrameEnergy` dataclass, which can be used to re-render or test a tree
-without a daemon.
+and the `FrameEnergy` dataclass, which can be used to re-render or test a raw
+tree without a daemon. `pywattch.pyinstrument_renderer.JoulesRenderer` renders
+a pyinstrument session with joules you pass in
+(`JoulesRenderer(total_joules=..., energy_by_domain=...)`); it owns no meter.
 
 ## Limits
 
@@ -229,7 +243,7 @@ run's average power". The following limits follow from how the profiler works.
 
 - **Time share is a model.** Energy is attributed by wall time on the stack,
   not by what the code did. A frame that sleeps or waits for I/O gets the same
-  joules per second as a hot loop: `time.sleep(0.1)` above received 20.7% of
+  joules per second as a hot loop: `time.sleep(0.1)` above received 27.0% of
   the energy.
 - **The measured energy is not your process's energy.** An energy domain such
   as a RAPL package covers the whole hardware domain. Other processes, other
@@ -249,10 +263,10 @@ run's average power". The following limits follow from how the profiler works.
   empty. Measured and estimated joules are never added together. The meter
   ignores `INTERVAL_AVERAGE` sources such as `apple-powermetrics`, so a daemon
   with only those yields 0 J.
-- **The tree is pyinstrument's raw tree.** The profiler converts
+- **`to_dict()` is pyinstrument's raw tree.** It converts
   `Session.root_frame()` directly, without pyinstrument's renderer processors.
-  A tight loop that calls a built-in can show many sibling rows for the same
-  function; raise `min_fraction` to hide them.
+  A tight loop that calls a built-in can show many sibling entries for the
+  same function. `render_text()` merges them.
 
 To check the energy of whole runs rather than frames, see
 [Energy tests](../energy-tests.md) (assertions on joules) and the
