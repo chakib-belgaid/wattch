@@ -88,8 +88,8 @@ const nodes: ArchNode[] = [
     to: '/docs/guides/other-clients', links: ['protocol'],
   },
   {
-    id: 'profiler', label: 'PyWattch profiler', code: 'EnergyProfiler', column: 'consumers', runsAs: 'your user', status: 'implemented',
-    detail: <>pyinstrument plus an <code>EnergyMeter</code> over the same interval; joules spread over the call tree by time share and labelled as an estimate.</>,
+    id: 'profiler', label: 'Energy profiler', code: 'EnergyRenderer', column: 'consumers', runsAs: 'your user', status: 'implemented',
+    detail: <>pyinstrument plus an <code>EnergyMeter</code> over the same interval, from its command line or the <code>EnergyProfiler</code> API; joules spread over the call tree by time share and labelled as an estimate.</>,
     to: '/docs/guides/profiler', links: ['pywattch'],
   },
   {
@@ -117,14 +117,10 @@ const nodes: ArchNode[] = [
 
 const byId = new Map(nodes.map(node => [node.id, node]));
 
-function related(id: string): Set<string> {
-  const out = new Set([id, ...(byId.get(id)?.links ?? [])]);
-  for (const node of nodes) {
-    if (node.links.includes(id)) {
-      out.add(node.id);
-    }
-  }
-  return out;
+// Links are declared on either end; a connection exists if either side names it.
+function connectionsOf(id: string): ArchNode[] {
+  const own = new Set(byId.get(id)?.links ?? []);
+  return nodes.filter(node => node.id !== id && (own.has(node.id) || node.links.includes(id)));
 }
 
 const columns: {key: ArchNode['column']; title: string; note: string}[] = [
@@ -136,10 +132,8 @@ const columns: {key: ArchNode['column']; title: string; note: string}[] = [
 
 export default function ArchitectureMap(): ReactNode {
   const [selected, setSelected] = useState('powerd');
-  const [hovered, setHovered] = useState<string | null>(null);
-  const focus = hovered ?? selected;
-  const lit = related(focus);
-  const current = byId.get(focus)!;
+  const current = byId.get(selected)!;
+  const connections = connectionsOf(selected);
 
   return (
     <section className={styles.section} aria-labelledby="architecture">
@@ -149,7 +143,7 @@ export default function ArchitectureMap(): ReactNode {
             Reading energy counters needs elevated privileges because fine-grained readings are a
             documented side channel (PLATYPUS, CVE-2020-8694). Wattch confines that privilege to one
             daemon that only acquires raw evidence. Everything that interprets it runs as your user.
-            Select a component to trace its connections.
+            Select a component to see what it does and what it connects to.
           </p>
         </SectionHeader>
 
@@ -173,15 +167,10 @@ export default function ArchitectureMap(): ReactNode {
                         <button
                           type="button"
                           className={styles.archNode}
-                          data-lit={lit.has(node.id)}
                           data-selected={selected === node.id}
                           data-unprivileged={node.id === 'testd'}
                           aria-pressed={selected === node.id}
-                          onClick={() => setSelected(node.id)}
-                          onMouseEnter={() => setHovered(node.id)}
-                          onMouseLeave={() => setHovered(null)}
-                          onFocus={() => setHovered(node.id)}
-                          onBlur={() => setHovered(null)}>
+                          onClick={() => setSelected(node.id)}>
                           <span className={styles.archLabel}>{node.label}</span>
                           {node.code && <code>{node.code}</code>}
                           {node.status !== 'implemented' && (
@@ -217,6 +206,16 @@ export default function ArchitectureMap(): ReactNode {
                   <span className={styles.statusBadge} data-status={current.status}>
                     {statusLabel[current.status]}
                   </span>
+                </dd>
+              </div>
+              <div className={styles.archConnections}>
+                <dt>Connects to</dt>
+                <dd>
+                  {connections.map(node => (
+                    <button key={node.id} type="button" onClick={() => setSelected(node.id)}>
+                      {node.label}
+                    </button>
+                  ))}
                 </dd>
               </div>
             </dl>

@@ -20,9 +20,14 @@ by hand.
   `wattch 0.5.3` against `wattch-powerd --backend synthetic` at
   `--interval-ms 20`. The frames, sequences and events are real; the values do
   not respond to the workload.
-- **Profile and Test outputs** are pasted from real runs of the PyWattch
-  profiler and `@energy_test` against the same synthetic daemon.
-  `src/components/home/WorkflowDemo.tsx` states the conditions next to each.
+- **Profile output** (`src/data/home/profile-pyinstrument.json`) is the stdout
+  of `pyinstrument -r pywattch.pyinstrument_renderer.EnergyRenderer app.py`
+  against the same synthetic daemon, with ANSI colours kept; the JSON's
+  `note` lists the one line left out. Re-record it with
+  `-p color=true -p unicode=true` when stdout is not a terminal.
+- **Test output** is pasted from a real `@energy_test` run against the same
+  synthetic daemon. `src/components/home/WorkflowDemo.tsx` states the
+  conditions next to each demo.
 - **Research statistics** are not stored here. `docusaurus.config.ts` computes
   them at build time from the verified corpus with
   `research-impact/summary.mjs`, using the same rules as the Research Impact

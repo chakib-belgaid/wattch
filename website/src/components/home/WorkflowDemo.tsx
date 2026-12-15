@@ -3,7 +3,9 @@ import Link from '@docusaurus/Link';
 import CodeBlock from '@theme/CodeBlock';
 import ThemedImage from '@theme/ThemedImage';
 import run from '@site/src/data/home/measure-run.json';
+import profileRun from '@site/src/data/home/profile-pyinstrument.json';
 import SectionHeader from './SectionHeader';
+import Terminal from './Terminal';
 import styles from './home.module.css';
 
 // Every command and output below was run on 2026-12-15 against
@@ -28,8 +30,11 @@ id   samples    first_seq    last_seq     gaps     span_ms
 3    46         0            45           0        907.5
 4    46         0            45           0        907.5`;
 
+const profileCommands = `pip install "pywattch[profiler]"
+pyinstrument -r pywattch.pyinstrument_renderer.EnergyRenderer app.py`;
+
+// Plain Python: no Wattch import. The renderer brings the energy meter.
 const profileCode = `import time
-from pywattch import EnergyProfiler
 
 
 def parse(n):
@@ -52,27 +57,7 @@ def main():
     time.sleep(0.1)
 
 
-with EnergyProfiler() as ep:
-    main()
-
-print(ep.render_text(min_fraction=0.01))`;
-
-const profileOutput = `Energy profile: 4.1003 J over 0.295 s (attribution: time_share_estimate, not a per-function measurement)
-  cpu/package/0/core/energy: 2.1771 J
-  cpu/package/0/dram/energy: 0.5713 J
-  cpu/package/0/energy: 4.1003 J
-
-    4.1003 J 100.0%  <module>  (app.py:1)
-    4.1003 J 100.0%    main  (app.py:19)
-    1.9351 J  47.2%      compute  (app.py:12)
-    1.3997 J  34.1%      sleep  (<built-in>:0)
-    0.7655 J  18.7%      parse  (app.py:5)`;
-
-const profileFrames = [
-  {name: 'compute', joules: 1.9351, share: 47.2},
-  {name: 'sleep', joules: 1.3997, share: 34.1},
-  {name: 'parse', joules: 0.7655, share: 18.7},
-];
+main()`;
 
 const testCode = `from pywattch.energytest import energy_test
 
@@ -170,24 +155,6 @@ function MeasureChart(): ReactNode {
   );
 }
 
-function Icicle(): ReactNode {
-  return (
-    <figure className={styles.icicle} aria-label="Attributed joules by frame">
-      <div className={styles.icicleRow}>
-        <span style={{width: '100%'}}>main · 4.1003 J</span>
-      </div>
-      <div className={styles.icicleRow}>
-        {profileFrames.map(frame => (
-          <span key={frame.name} style={{width: `${frame.share}%`}} data-frame={frame.name}>
-            {frame.name} · {frame.share}%
-          </span>
-        ))}
-      </div>
-      <figcaption>Width is attributed joules. <code>sleep</code> gets 34.1 % because attribution follows time on the stack.</figcaption>
-    </figure>
-  );
-}
-
 interface Workflow {
   key: string;
   label: string;
@@ -195,7 +162,7 @@ interface Workflow {
   summary: ReactNode;
   input: ReactNode;
   output: ReactNode;
-  visual: ReactNode;
+  visual?: ReactNode;
   reading: ReactNode[];
   docs: {label: string; to: string}[];
 }
@@ -230,20 +197,30 @@ const workflows: Workflow[] = [
     verb: 'Associate measured energy with the code that ran.',
     summary: (
       <>
-        <code>pywattch.EnergyProfiler</code> runs pyinstrument and an <code>EnergyMeter</code> over the
-        same interval, then spreads the measured joules over the call tree by time share.
+        pyinstrument&apos;s own command line with a Wattch renderer: your program runs unchanged,
+        an <code>EnergyMeter</code> covers the same interval, and the call tree is printed in joules
+        instead of seconds.
       </>
     ),
-    input: <CodeBlock language="python" title="app.py">{profileCode}</CodeBlock>,
-    output: <CodeBlock language="text" title="output">{profileOutput}</CodeBlock>,
-    visual: <Icicle />,
+    input: (
+      <>
+        <CodeBlock language="bash" title="shell">{profileCommands}</CodeBlock>
+        <CodeBlock language="python" title="app.py (no Wattch import)">{profileCode}</CodeBlock>
+      </>
+    ),
+    output: (
+      <Terminal
+        title={<>output · pyinstrument {profileRun.pyinstrument}, pywattch {profileRun.pywattch}</>}
+        ansi={profileRun.output}
+      />
+    ),
     reading: [
-      <><strong>4.1003 J total.</strong> Only top-level domains are summed: core and DRAM are children of the package, so they are listed but not double-counted.</>,
-      <><strong>time_share_estimate.</strong> Per-function joules are the run&apos;s measured energy priced by time on the stack, and the output says so.</>,
-      <><strong>Honest about limits.</strong> The package domain includes other processes and idle power; the profiler documents what it cannot attribute.</>,
+      <><strong>4.1915 J total.</strong> Only top-level domains are summed: core and DRAM are children of the package, so they are listed but not double-counted.</>,
+      <><strong>time_share_estimate.</strong> Each frame gets the measured total times its share of time on the stack. That is why <code>sleep</code> gets 1.3758 J; the output says it is not a per-function measurement.</>,
+      <><strong>Still pyinstrument.</strong> Highlighted frames are your code. Its display options keep working: <code>--show</code>, <code>--hide</code>, <code>-p flat</code>.</>,
     ],
     docs: [
-      {label: 'Energy profiler', to: '/docs/guides/profiler'},
+      {label: 'pyinstrument renderer', to: '/docs/guides/profiler#from-the-pyinstrument-command-line'},
       {label: 'Python client', to: '/docs/guides/python-client'},
     ],
   },
