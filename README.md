@@ -9,6 +9,7 @@
 [![Go Reference](https://pkg.go.dev/badge/github.com/chakib-belgaid/wattch/clients/go.svg)](https://pkg.go.dev/github.com/chakib-belgaid/wattch/clients/go)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Docs](https://img.shields.io/badge/docs-chakibbelgaid.com%2Fwattch-0b7a68.svg)](https://chakibbelgaid.com/wattch/)
+[![Research Impact](https://img.shields.io/badge/research-impact-0b7a68.svg)](https://chakibbelgaid.com/wattch/research-impact)
 
 **Trace-first energy measurement for software and AI workloads.**
 
@@ -31,6 +32,14 @@ What did this software version cause the system to do?
 That covers direct energy and runtime, and over time wakeups, C-state behaviour, scheduling effects, idle recovery, and AI-specific spans such as requests, tokens, tool calls and agent steps.
 
 > **Status: v0.5.3, active development.** Protocol v0.4.0 (with daemon-stamped events, milestone-only capture via `--interval-ms 0`, daemon-tracked RAPL `wrap_count`, and per-capture cgroup/C-state telemetry per ADR 0004), the `linux-rapl`, `linux-perf-rapl`, `nvidia-nvml`, `apple-powermetrics`, Linux OS telemetry, and `synthetic` backends, the `wattch` CLI (`sources`, `capture`, `run`, `inspect`, `validate`), `wattch-mcp`, `pywattch`, `wattch-impact`, and the Java, JavaScript and Go clients work end to end. APIs and the wire format may still change before v1.0.
+
+### Research heritage
+
+Wattch builds upon years of academic research and open-source development in software energy measurement, including [pyRAPL](https://github.com/powerapi-ng/pyRAPL), [pyJoules](https://github.com/powerapi-ng/pyJoules), [Jouleit](https://github.com/powerapi-ng/jouleit), and [JouleHunter](https://github.com/powerapi-ng/joulehunter).
+
+Its predecessors have been used in verified independent published research across sustainable software engineering, machine learning, autonomous systems, and LLM energy efficiency — including studies in *Nature Communications*, *Scientific Reports*, *Empirical Software Engineering*, *Insights into Imaging*, ACM/IEEE ESEM, SPLC, and HotCarbon.
+
+Explore the project's research lineage, verified scientific adoption, and downloadable BibTeX bibliography on the **[Research Impact page](https://chakibbelgaid.com/wattch/research-impact)** (backed by [`website/static/data/research-impact/corpus.json`](website/static/data/research-impact/corpus.json)).
 
 ## Why a daemon?
 
@@ -176,6 +185,7 @@ packaging/testbed        bootable testbed disk image (Ubuntu 24.04 + wattch-powe
 .github/workflows/       CI, docs site, and the release pipeline (release.yml)
 examples/                scenarios, demo energy tests, benchmark specs
 docs/                    protocol, daemon, MCP, energy tests, architecture, decisions
+website/                 Docusaurus site, Research Impact page, verified bibliography corpus
 ```
 
 ## Not yet
@@ -189,7 +199,7 @@ HTML reports, cluster coordination
 
 ## Lineage
 
-Wattch builds on Chakib Belgaid’s work with the contributors to [pyRAPL](https://github.com/powerapi-ng/pyRAPL), [pyJoules](https://github.com/powerapi-ng/pyJoules), [Jouleit](https://github.com/powerapi-ng/jouleit), and [JouleHunter](https://github.com/powerapi-ng/joulehunter). Wattch handles privileged collection in a daemon. Its unprivileged Python client carries forward the pyJoules measurement API and the JouleHunter profiling workflow.
+Wattch builds on Chakib Belgaid’s work with the contributors to [pyRAPL](https://github.com/powerapi-ng/pyRAPL), [pyJoules](https://github.com/powerapi-ng/pyJoules), [Jouleit](https://github.com/powerapi-ng/jouleit), and [JouleHunter](https://github.com/powerapi-ng/joulehunter). Wattch handles privileged collection in a daemon. Its unprivileged Python client (`pywattch`) carries forward the pyJoules measurement API (`EnergyMeter`) and the JouleHunter profiling workflow (`EnergyProfiler` over upstream `pyinstrument`). See the **[Research Impact page](https://chakibbelgaid.com/wattch/research-impact)** for the full timeline, source-backed publication dataset, and BibTeX export.
 
 ## Development
 
