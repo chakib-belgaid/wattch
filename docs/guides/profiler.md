@@ -12,11 +12,13 @@ and how much energy does that share of time correspond to?" It does not
 measure the energy of individual functions: every per-function number is an
 estimate, labelled `time_share_estimate` in the output.
 
-The profiler is a Python API. There is no command-line entry point.
+There are two ways in: the `EnergyProfiler` Python API, and a pyinstrument
+renderer, `EnergyRenderer`, that plugs into the `pyinstrument` command line
+(see [From the pyinstrument command line](#from-the-pyinstrument-command-line)).
 
 ## Installation
 
-The profiler needs the `profiler` extra, which installs `pyinstrument>=4.6`:
+The profiler needs the `profiler` extra, which installs `pyinstrument>=5.0`:
 
 ```bash
 cd clients/python
@@ -139,6 +141,69 @@ The same values are available as `ep.total_joules`, `ep.energy_by_domain` and
 `ep.root` (a `FrameEnergy` tree). `ep.root` raises `WattchError` until a run
 has finished. If pyinstrument recorded no samples, the root is a single
 `<no samples>` node.
+
+## From the pyinstrument command line
+
+`pywattch.pyinstrument_renderer.EnergyRenderer` is a pyinstrument renderer.
+Pass its import path to `pyinstrument -r` to profile a script without changing
+it:
+
+```bash
+pyinstrument -r pywattch.pyinstrument_renderer.EnergyRenderer app.py
+```
+
+pyinstrument creates the renderer before it runs the program and renders
+after, so the renderer starts an `EnergyMeter` when it is created and stops it
+when it renders. Run against the synthetic daemon (synthetic values), the
+example above prints:
+
+```text
+Energy: 0.0440 J (attribution: time_share_estimate, not a per-function measurement)
+  cpu/package/0/dram/energy: 0.0088 J
+  cpu/package/0/energy: 0.0440 J
+
+0.0440 J <module>  app.py:1
+└─ 0.0440 J main  app.py:15
+   ├─ 0.0196 J sleep  <built-in>
+   ├─ 0.0177 J compute  app.py:9
+   └─ 0.0067 J parse  app.py:3
+```
+
+The pyinstrument banner (duration, samples, CPU time) comes before these
+lines. The attribution is the same time-share estimate as `EnergyProfiler`,
+but the tree is pyinstrument's console tree after its processors: library
+frames are grouped and repeated calls are merged. pyinstrument's own options
+still apply: `--show`, `--hide`, `-p flat`, `-p time=percent_of_total`, colour
+and unicode.
+
+Wattch options go through `-p`:
+
+```bash
+pyinstrument -r pywattch.pyinstrument_renderer.EnergyRenderer \
+  -p socket_path=/tmp/wattch-powerd.sock -p interval_ms=10 app.py
+```
+
+If the daemon cannot be reached, pyinstrument stops before running the
+program and prints `Failed to create EnergyRenderer` with the reason.
+
+The renderer also works with `pyinstrument.Profiler` in code. Create it before
+the profiler starts:
+
+```python
+from pyinstrument import Profiler
+from pywattch.pyinstrument_renderer import EnergyRenderer
+
+renderer = EnergyRenderer()  # starts the energy meter
+with Profiler() as profiler:
+    main()
+print(profiler.output(renderer))  # stops the meter
+print(renderer.total_joules, renderer.energy_by_domain)
+```
+
+Energy is measured live, so a saved session cannot be priced afterwards:
+rendering a session that started before the renderer was created, as
+`pyinstrument --load` and `--load-prev` do, raises `WattchError`. Use one
+renderer per run.
 
 ## How the attribution is computed
 

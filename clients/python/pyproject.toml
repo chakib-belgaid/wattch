@@ -32,8 +32,8 @@ wattch-energytest = "pywattch.energytest.__main__:main"
 wattch-impact = "pywattch.impact.cli:main"
 
 [project.optional-dependencies]
-profiler = ["pyinstrument>=4.6"]
-dev = ["pytest>=8", "pyinstrument>=4.6"]
+profiler = ["pyinstrument>=5.0"]
+dev = ["pytest>=8", "pyinstrument>=5.0"]
 
 [tool.setuptools.packages.find]
 include = ["pywattch*"]

@@ -16,9 +16,23 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .errors import WattchError
-from .meter import EnergyMeter
+from .meter import EnergyMeter, EnergyTrace
 
 ATTRIBUTION_LABEL = "time_share_estimate"
+
+
+def summarize_trace(trace: EnergyTrace) -> tuple[float, dict[str, float]]:
+    """Return the trace's total joules and the joules of every domain.
+
+    The total is the meter's own: it sums only top-level cumulative
+    domains, so nested RAPL children (core/dram under package) are not
+    counted twice. The per-domain map still lists every domain.
+    """
+    by_domain: dict[str, float] = {}
+    for sample in trace:
+        for domain, joules in sample.energy.items():
+            by_domain[domain] = by_domain.get(domain, 0.0) + joules
+    return trace.total_joules, by_domain
 
 
 @dataclass
@@ -157,17 +171,9 @@ class EnergyProfiler:
         self._duration_s = time.perf_counter() - self._started_at
         self._meter.stop()
 
-        trace = self._meter.get_trace()
-        # Use the meter's own total: it sums only top-level cumulative
-        # domains, so nested RAPL children (core/dram under package) are
-        # not counted twice. `energy_by_domain` still reports every domain.
-        self._total_joules = trace.total_joules
-        self._energy_by_domain = {}
-        for sample in trace:
-            for domain, joules in sample.energy.items():
-                self._energy_by_domain[domain] = (
-                    self._energy_by_domain.get(domain, 0.0) + joules
-                )
+        self._total_joules, self._energy_by_domain = summarize_trace(
+            self._meter.get_trace()
+        )
 
         session = self._profiler.last_session
         root_frame = session.root_frame() if session else None
