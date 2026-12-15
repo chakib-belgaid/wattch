@@ -115,6 +115,9 @@ for example from Python to the Rust `wattch` binary, without breaking a client.
   stage that is not installed is never an error on the minimal path.
 - A converter that needs outside input, such as a location or an API key, asks
   for it when it is used, not at install time.
+- Records are built and converted after the measured window has closed. No
+  stage after the meter runs while the workload is being measured, so the
+  record and the converters add nothing to the measured energy.
 
 ### 7. Installing a consumer brings what it needs
 
@@ -138,7 +141,9 @@ How each package delivers the binary is not decided here.
    pull request 41.
 2. The impact estimator emits the record.
 3. The meter moves out of the four clients into one implementation. This is the
-   largest change and gets its own decision record.
+   largest change and gets its own decision record. It is the only step that
+   can add work inside the measured window, so its observer cost must be
+   measured against the in-client meters before it is accepted.
 
 ## Consequences
 
