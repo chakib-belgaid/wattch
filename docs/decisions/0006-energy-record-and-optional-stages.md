@@ -60,6 +60,12 @@ run_id                  where the value came from
 conversions             appended by converters; empty when none ran
 ```
 
+A record holds one boundary. A run that measures several, such as a CPU package
+and a GPU during inference, yields one record per boundary, all with the same
+`run_id`. Records are summed only where the sources declare a shared
+`wattch.disjoint_group`, which is the rule `pywattch` already applies
+([ADR 0005](0005-nvidia-nvml-backend.md)).
+
 The record belongs to the interpretation layer. It never enters
 `wattch-powerd`, the hot-path sample or the wire protocol.
 
