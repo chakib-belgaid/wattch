@@ -93,28 +93,31 @@ const config: Config = {
         alt: 'Wattch logo',
         src: 'img/logo.svg',
       },
+      // Plain links with explicit active patterns, so exactly one item is
+      // highlighted per page. Docusaurus marks every `doc` and `docSidebar`
+      // item active on any page of the same sidebar, and all docs share one.
       items: [
         {
-          type: 'docSidebar',
-          sidebarId: 'docs',
+          to: '/docs/intro',
+          activeBaseRegex: '/docs/(?!reference/cli$|protocol-v0$|decisions(/|$))',
           position: 'left',
           label: 'Docs',
         },
         {
-          type: 'doc',
-          docId: 'reference/cli',
+          to: '/docs/reference/cli',
+          activeBaseRegex: '/docs/reference/cli$',
           position: 'left',
           label: 'CLI',
         },
         {
-          type: 'doc',
-          docId: 'protocol-v0',
+          to: '/docs/protocol-v0',
+          activeBaseRegex: '/docs/protocol-v0$',
           position: 'left',
           label: 'Protocol',
         },
         {
-          type: 'doc',
-          docId: 'decisions/0001-protocol-first',
+          to: '/docs/decisions/0001-protocol-first',
+          activeBaseRegex: '/docs/decisions(/|$)',
           position: 'left',
           label: 'Decisions',
         },
