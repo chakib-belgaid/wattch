@@ -89,7 +89,7 @@ const nodes: ArchNode[] = [
   },
   {
     id: 'profiler', label: 'Energy profiler', code: 'EnergyRenderer', column: 'consumers', runsAs: 'your user', status: 'implemented',
-    detail: <>pyinstrument plus an <code>EnergyMeter</code> over the same interval, from its command line or the <code>EnergyProfiler</code> API; joules spread over the call tree by time share and labelled as an estimate.</>,
+    detail: <>pyinstrument plus an <code>EnergyMeter</code> over the same interval. Its command line and the <code>EnergyProfiler</code> API print the same call tree in joules, spread by time share and labelled as an estimate.</>,
     to: '/docs/guides/profiler', links: ['pywattch'],
   },
   {

@@ -59,6 +59,16 @@ def main():
 
 main()`;
 
+// EnergyProfiler.render_text() goes through the same pyinstrument renderer
+// as the command line (JoulesRenderer), so the Python API prints the same tree.
+const profileApiCode = `from pywattch import EnergyProfiler
+
+with EnergyProfiler() as ep:
+    main()
+
+print(ep.render_text())  # the same pyinstrument tree, in joules
+report = ep.to_dict()    # every frame, unfiltered, for scripts`;
+
 const testCode = `from pywattch.energytest import energy_test
 
 CORPUS = "make energy a first-class software metric " * 50_000
@@ -199,13 +209,14 @@ const workflows: Workflow[] = [
       <>
         pyinstrument&apos;s own command line with a Wattch renderer: your program runs unchanged,
         an <code>EnergyMeter</code> covers the same interval, and the call tree is printed in joules
-        instead of seconds.
+        instead of seconds. From Python, <code>EnergyProfiler</code> prints the same tree.
       </>
     ),
     input: (
       <>
         <CodeBlock language="bash" title="shell">{profileCommands}</CodeBlock>
         <CodeBlock language="python" title="app.py (no Wattch import)">{profileCode}</CodeBlock>
+        <CodeBlock language="python" title="or from Python: the same tree">{profileApiCode}</CodeBlock>
       </>
     ),
     output: (
@@ -218,10 +229,11 @@ const workflows: Workflow[] = [
       <><strong>4.1915 J total.</strong> Only top-level domains are summed: core and DRAM are children of the package, so they are listed but not double-counted.</>,
       <><strong>time_share_estimate.</strong> Each frame gets the measured total times its share of time on the stack. That is why <code>sleep</code> gets 1.3758 J; the output says it is not a per-function measurement.</>,
       <><strong>Still pyinstrument.</strong> Highlighted frames are your code. Its display options keep working: <code>--show</code>, <code>--hide</code>, <code>-p flat</code>.</>,
+      <><strong>One renderer, two ways in.</strong> <code>EnergyProfiler.render_text()</code> uses the same renderer and passes its display options through (<code>flat</code>, <code>time</code>, <code>color</code>); <code>to_dict()</code> keeps the raw, unfiltered tree.</>,
     ],
     docs: [
       {label: 'pyinstrument renderer', to: '/docs/guides/profiler#from-the-pyinstrument-command-line'},
-      {label: 'Python client', to: '/docs/guides/python-client'},
+      {label: 'Python API', to: '/docs/guides/profiler#usage'},
     ],
   },
   {
