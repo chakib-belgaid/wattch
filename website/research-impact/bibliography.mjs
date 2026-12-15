@@ -1,7 +1,7 @@
 import {readFile, writeFile} from 'node:fs/promises';
 import {pathToFileURL} from 'node:url';
 
-const corpusFile = new URL('../static/research-impact/corpus.json', import.meta.url);
+const corpusFile = new URL('../static/data/research-impact/corpus.json', import.meta.url);
 const bibliographyFile = new URL('wattch-research.bib', corpusFile);
 
 const bibTypes = {
@@ -48,7 +48,9 @@ export function validateCorpus(corpus) {
       titles.add(titleKey);
     }
     requireValue(doi === null || typeof doi === 'string', `Invalid DOI type: ${id}`);
-    for (const identifier of [doi, ...(entry.alternateDois ?? [])].filter(value => value !== null)) {
+    requireValue(entry.alternateDois === undefined || Array.isArray(entry.alternateDois), `Invalid alternateDois type: ${id}`);
+    const allDois = [...(doi === null ? [] : [doi]), ...(entry.alternateDois ?? [])];
+    for (const identifier of allDois) {
       requireValue(typeof identifier === 'string' && /^10\.\d{4,9}\/\S+$/.test(identifier), `Invalid DOI: ${identifier}`);
       const doiKey = identifier.toLowerCase();
       requireValue(!dois.has(doiKey), `Invalid or duplicate DOI: ${identifier}`);

@@ -3,7 +3,7 @@ import Link from '@docusaurus/Link';
 import useBaseUrl from '@docusaurus/useBaseUrl';
 import Layout from '@theme/Layout';
 import Heading from '@theme/Heading';
-import corpus from '@site/static/research-impact/corpus.json';
+import corpus from '@site/static/data/research-impact/corpus.json';
 import {lineage, profilerEvolution} from '@site/src/data/research-lineage';
 import styles from './styles.module.css';
 
@@ -238,8 +238,8 @@ function Bibliography({selectedDomain, onSelectDomain}: BibliographyProps) {
 
 export default function ResearchImpact() {
   const [selectedDomain, setSelectedDomain] = useState('');
-  const bibUrl = useBaseUrl('/research-impact/wattch-research.bib');
-  const dataUrl = useBaseUrl('/research-impact/corpus.json');
+  const bibUrl = useBaseUrl('/data/research-impact/wattch-research.bib');
+  const dataUrl = useBaseUrl('/data/research-impact/corpus.json');
 
   function filterByDomain(domainKey: Domain) {
     setSelectedDomain(current => (current === domainKey ? '' : domainKey));

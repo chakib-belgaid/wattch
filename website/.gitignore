@@ -7,7 +7,7 @@
 # Generated files
 .docusaurus
 .cache-loader
-/static/research-impact/wattch-research.bib
+/static/data/research-impact/wattch-research.bib
 
 # Misc
 .DS_Store

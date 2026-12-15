@@ -3,7 +3,7 @@ import {readFile} from 'node:fs/promises';
 import test from 'node:test';
 import {renderBibliography, validateCorpus} from './bibliography.mjs';
 
-const corpus = JSON.parse(await readFile(new URL('../static/research-impact/corpus.json', import.meta.url), 'utf8'));
+const corpus = JSON.parse(await readFile(new URL('../static/data/research-impact/corpus.json', import.meta.url), 'utf8'));
 
 test('exports every verified record once, including works with mixed evidence', () => {
   const bibliography = renderBibliography(corpus);
@@ -43,4 +43,17 @@ test('a verified relationship requires a known tool, classification and valid da
   assert.throws(() => validateCorpus({...corpus, entries: [
     {...entry, evidence: [{...evidence, checkedOn: '2026-02-31'}]},
   ]}), /Incomplete evidence/);
+});
+
+test('rejects invalid DOI types and malformed alternateDois entries', () => {
+  const entry = corpus.entries[0];
+  assert.throws(() => validateCorpus({...corpus, entries: [
+    {...entry, doi: undefined},
+  ]}), /Invalid DOI type/);
+  assert.throws(() => validateCorpus({...corpus, entries: [
+    {...entry, alternateDois: '10.1234/not-an-array'},
+  ]}), /Invalid alternateDois type/);
+  assert.throws(() => validateCorpus({...corpus, entries: [
+    {...entry, alternateDois: [null]},
+  ]}), /Invalid DOI/);
 });

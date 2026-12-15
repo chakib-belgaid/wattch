@@ -1,6 +1,6 @@
 # Wattch research evidence
 
-[`corpus.json`](../static/research-impact/corpus.json) is the single source of truth for the public Research Impact page, aggregate metrics, domain filters, and generated BibTeX export. The December 15, 2026 inventory documents the four predecessor tools (`pyRAPL`, `pyJoules`, `Jouleit`, `JouleHunter`) and tracks Wattch’s own independent adoption separately. It covers the seven supplied seed references plus additional works verified from primary full-text sources across OpenAlex, Crossref, ACM, IEEE, Springer Nature, JOSS, PubMed, ACL Anthology, Schloss Dagstuhl LIPIcs, arXiv, HAL, OpenReview, GitHub, and university archives.
+[`corpus.json`](../static/data/research-impact/corpus.json) is the single source of truth for the public Research Impact page, aggregate metrics, domain filters, and generated BibTeX export. The December 15, 2026 inventory documents the four predecessor tools (`pyRAPL`, `pyJoules`, `Jouleit`, `JouleHunter`) and tracks Wattch’s own independent adoption separately. It covers the seven supplied seed references plus additional works verified from primary full-text sources across OpenAlex, Crossref, ACM, IEEE, Springer Nature, JOSS, PubMed, ACL Anthology, Schloss Dagstuhl LIPIcs, arXiv, HAL, OpenReview, GitHub, and university archives.
 
 ## Search and screening
 
@@ -26,6 +26,6 @@ The counts describe this reviewed corpus only. They are not estimates of total c
 
 ## Maintaining the dataset
 
-Add one entry per work in [`corpus.json`](../static/research-impact/corpus.json) with a stable `id`, title, authors in published order, year, publication type, venue, known institutions, canonical URL, resolvable DOI or `null`, origin, and domains. Use `alternateTitles` and `alternateDois` for known aliases, and `softwareUrl` for an associated repository. Each evidence item records `tool`, `relationship`, `status`, HTTPS `url`, `locator`, `detail`, and `checkedOn` date.
+Add one entry per work in [`corpus.json`](../static/data/research-impact/corpus.json) with a stable `id`, title, authors in published order, year, publication type, venue, known institutions, canonical URL, resolvable DOI or `null`, origin, and domains. Use `alternateTitles` and `alternateDois` for known aliases, and `softwareUrl` for an associated repository. Each evidence item records `tool`, `relationship`, `status`, HTTPS `url`, `locator`, `detail`, and `checkedOn` date.
 
-From `website/`, run `npm run research:test` and `npm run build`. The build runs `npm run research:bibliography`, which validates uniqueness and schema invariants and regenerates `static/research-impact/wattch-research.bib` from records with at least one `verified` evidence item. Public study counts count each independent work once when it has verified `experimental` usage of a predecessor tool; Wattch’s own adoption count is computed separately from `tool === 'wattch'`.
+From `website/`, run `npm run research:test` and `npm run build`. The build runs `npm run research:bibliography`, which validates uniqueness and schema invariants and regenerates `static/data/research-impact/wattch-research.bib` from records with at least one `verified` evidence item. Public study counts count each independent work once when it has verified `experimental` usage of a predecessor tool; Wattch’s own adoption count is computed separately from `tool === 'wattch'`.
