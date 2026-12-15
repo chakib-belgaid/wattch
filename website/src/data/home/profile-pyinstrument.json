@@ -1,0 +1,7 @@
+{
+  "note": "Stdout of a real run, ANSI colours kept, verbatim except that pyinstrument's closing '--load-prev' hint is omitted: a saved session cannot be priced in joules afterwards. color and unicode are passed explicitly only because stdout was a file; in a terminal they are pyinstrument's defaults. Recorded against wattch-powerd 0.5.3 --backend synthetic, so the joules do not respond to the workload. See home-data/README.md.",
+  "command": "pyinstrument -r pywattch.pyinstrument_renderer.EnergyRenderer -p color=true -p unicode=true app.py",
+  "pyinstrument": "5.1.4",
+  "pywattch": "0.5.3",
+  "output": "  _     ._   __/__   _ _  _  _ _/_   Recorded: 20:10:30  Samples:  4\n /_//_/// /_\\ / //_// / //_'/ //     Duration: 0.307     CPU time: 0.206\n/   _/                      v5.1.4\n\nProgram: app.py\n\nEnergy: 4.1915 J (attribution: time_share_estimate, not a per-function measurement)\n  cpu/package/0/core/energy: 2.2317 J\n  cpu/package/0/dram/energy: 0.5858 J\n  cpu/package/0/energy: 4.1915 J\n\n\u001b[31m4.1915 J\u001b[0m \u001b[48;5;24m\u001b[38;5;15m<module>\u001b[0m  \u001b[2mapp.py:1\u001b[0m\n└─ \u001b[31m4.1915 J\u001b[0m \u001b[48;5;24m\u001b[38;5;15mmain\u001b[0m  \u001b[2mapp.py:18\u001b[0m\n   ├─ \u001b[33m1.8778 J\u001b[0m \u001b[48;5;24m\u001b[38;5;15mcompute\u001b[0m  \u001b[2mapp.py:11\u001b[0m\n   ├─ \u001b[33m1.3758 J\u001b[0m sleep\u001b[0m  \u001b[2m<built-in>\u001b[0m\n   └─ \u001b[33m0.9380 J\u001b[0m \u001b[48;5;24m\u001b[38;5;15mparse\u001b[0m  \u001b[2mapp.py:4\u001b[0m"
+}
