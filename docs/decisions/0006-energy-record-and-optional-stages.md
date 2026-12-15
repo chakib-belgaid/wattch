@@ -1,0 +1,158 @@
+# 0006 — One energy record, with an optional estimator and optional converters
+
+## Status
+
+Proposed, 2026-12-15. Nothing described here is built.
+
+It replaces the converter interface drafted in
+[pull request 41](https://github.com/chakib-belgaid/wattch/pull/41), which took
+a bare number of joules as input.
+
+## Context
+
+What the code looks like today:
+
+- Four parts of `pywattch` produce joules, each with its own result type:
+  `EnergyTrace` (meter), `FrameEnergy` (profiler), `RunMeasurement` (energy
+  tests) and `ImpactRecord` (impact estimator).
+- The meter, which turns raw samples into joules, is written four times: in the
+  Python, Go, Java and JavaScript clients.
+- The impact estimator exists only in `pywattch`. The VS Code extension reaches
+  it by running `python -m pywattch.impact.cli` and parsing its JSON. The Go,
+  Java and JavaScript clients list it as not ported. `wattch-mcp` and the
+  `wattch` CLI are Rust, read the daemon directly, and have no estimator.
+- The converter draft takes a `float` of joules and a free-text label. Converting
+  an impact estimate that way drops its boundary, its uncertainty and its
+  validity verdict, so an `INVALID` estimate comes out as a clean carbon number.
+
+Two requirements pull against each other:
+
+- A converter (joules to kWh, to a CO2 estimate, to a water-stress estimate)
+  should be written once and usable from every language.
+- Users must not have to assemble a pipeline. The maintainer's experience with
+  PowerAPI users is that wiring a sensor, a formula and a database together is
+  where they gave up.
+
+## Decision
+
+### 1. The model
+
+```text
+producers -> wattch-powerd -> meter -> [impact estimator] -> [converter] -> consumers -> presentation
+backends     raw samples      joules   optional              optional       clients      mcp, vscode, cli
+```
+
+This is the model users are shown. Data moves one way, the two bracketed stages
+are optional, and every consumer receives the same record.
+
+### 2. One energy record is the bridge
+
+Every stage after the meter hands on an `EnergyRecord`, a versioned JSON object:
+
+```text
+schema_version
+joules                  the canonical value
+boundary                what was measured, e.g. package-0, or wall for an external meter
+kind                    MEASURED or ESTIMATED
+uncertainty_joules      optional
+validity, reasons       VALID, DEGRADED or INVALID, with the reason flags
+run_id                  where the value came from
+conversions             appended by converters; empty when none ran
+```
+
+The record belongs to the interpretation layer. It never enters
+`wattch-powerd`, the hot-path sample or the wire protocol.
+
+### 3. Joules are the only unit inside
+
+- Inbound: a source declares its unit in its descriptor, and the meter
+  normalises it to joules once. This is what the clients already do. A meter
+  that reports kWh is a new source unit, not a new converter.
+- Outbound: a converter takes joules and nothing else. It never needs to know
+  what unit the meter reported.
+- `boundary` keeps a wall-socket value and a RAPL package value from being
+  compared or converted as if they were the same quantity.
+
+### 4. The stages do not share an interface
+
+- The meter takes raw samples and returns a record.
+- The impact estimator takes raw samples and events and returns a record with
+  `kind: ESTIMATED`. It is a second way to produce a record, not a transformer
+  of one, because it needs more than a joules total
+  ([ADR 0004](0004-cgroup-telemetry-and-impact-estimator.md)).
+- A converter takes a record and returns the same record with one conversion
+  appended. It is the only stage with a record on both sides.
+
+There is no common `Stage` type, no stage registry and no pipeline
+configuration file. The line in section 1 is how the data flows, not a
+framework users configure.
+
+### 5. Each stage is written once and reached by a command
+
+A stage has one implementation, exposed as a command that reads and writes the
+record as JSON. Other languages call that command and parse the result. They do
+not port the stage. This is the pattern the VS Code extension already uses for
+the estimator.
+
+The JSON record is the stable contract. The implementation behind it can move,
+for example from Python to the Rust `wattch` binary, without breaking a client.
+
+### 6. The minimal path needs no configuration, and the stages are opt-in
+
+- The minimal path is `wattch-powerd`, `wattch` and one consumer. It works with
+  no configuration file and no flags.
+- The estimator and the converters run only when the user asks for them. A
+  stage that is not installed is never an error on the minimal path.
+- A converter that needs outside input, such as a location or an API key, asks
+  for it when it is used, not at install time.
+
+### 7. Installing a consumer brings what it needs
+
+Installing a consumer should also install the unprivileged parts it depends on,
+so a user installs one thing.
+
+Two limits apply:
+
+- An unprivileged package manager cannot install the privileged daemon, and
+  `AGENTS.md` keeps that boundary architectural. Setting up `wattch-powerd`
+  stays one explicit privileged step, done once. A consumer that finds no
+  daemon names the command to run.
+- Not every ecosystem can ship a binary with a library. Where it cannot, the
+  consumer looks for `wattch` on `PATH` and gives the same kind of error.
+
+How each package delivers the binary is not decided here.
+
+## Build order
+
+1. The record, and the converters behind one command. This reworks the code in
+   pull request 41.
+2. The impact estimator emits the record.
+3. The meter moves out of the four clients into one implementation. This is the
+   largest change and gets its own decision record.
+
+## Consequences
+
+Positive:
+
+- A converter is written once and works from every language.
+- A conversion cannot drop the validity verdict of the value it converts.
+- New users are shown one line, and the minimal path has nothing to configure.
+- The VS Code extension can run energy tests for any language whose runner
+  emits the `discover` and `run` JSON it already reads from
+  `pywattch.energytest`, with no extension per language.
+
+Negative:
+
+- A client in another language needs the command installed to use the optional
+  stages.
+- Until step 3, four meters remain and can drift apart.
+- Readers of today's `ImpactRecord` JSON, including the VS Code extension, need
+  a migration when the estimator emits the record.
+
+## Out of scope
+
+- A pipeline engine, or any file in which users wire stages together.
+- An external power meter backend.
+- Energy test runners for languages other than Python.
+- Packaging mechanics for section 7.
+- Any change to `wattch-powerd` or the wire protocol.

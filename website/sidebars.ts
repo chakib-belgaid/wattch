@@ -83,6 +83,11 @@ const sidebars: SidebarsConfig = {
         },
         {
           type: 'doc',
+          id: 'decisions/0006-energy-record-and-optional-stages',
+          label: '0006 — Energy record and optional stages',
+        },
+        {
+          type: 'doc',
           id: 'architecture-start',
           label: 'Starting architecture (historical)',
         },
