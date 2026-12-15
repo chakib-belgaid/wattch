@@ -189,7 +189,7 @@ HTML reports, cluster coordination
 
 ## Lineage
 
-Wattch is by the author of [pyRAPL](https://github.com/powerapi-ng/pyRAPL) and [pyJoules](https://github.com/powerapi-ng/pyJoules). It moves the privileged measurement into one core so that tools like pyJoules and JouleHunter can sit on top as unprivileged clients.
+Wattch builds on Chakib Belgaid’s work with the contributors to [pyRAPL](https://github.com/powerapi-ng/pyRAPL), [pyJoules](https://github.com/powerapi-ng/pyJoules), [Jouleit](https://github.com/powerapi-ng/jouleit), and [JouleHunter](https://github.com/powerapi-ng/joulehunter). Wattch handles privileged collection in a daemon. Its unprivileged Python client carries forward the pyJoules measurement API and the JouleHunter profiling workflow.
 
 ## Development
 

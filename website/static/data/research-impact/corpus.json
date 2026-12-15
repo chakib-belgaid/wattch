@@ -1,0 +1,1507 @@
+{
+  "schemaVersion": 1,
+  "searchDate": "2026-12-15",
+  "tools": {
+    "pyrapl": "pyRAPL",
+    "pyjoules": "pyJoules",
+    "jouleit": "Jouleit",
+    "joulehunter": "JouleHunter",
+    "wattch": "Wattch"
+  },
+  "relationships": {
+    "experimental": "Experimental usage",
+    "dependency": "Methodological dependency",
+    "derivative": "Derivative software or technological inspiration",
+    "planned": "Planned research usage",
+    "comparison": "Comparative evaluation",
+    "mention": "Bibliographic mention"
+  },
+  "domains": {
+    "software": "Sustainable software engineering",
+    "ml": "Machine learning",
+    "llm": "LLM energy efficiency",
+    "agents": "Autonomous agents",
+    "radiology": "Clinical informatics",
+    "hardware": "Energy-efficient hardware",
+    "robotics": "Robotics"
+  },
+  "origins": {
+    "independent": "Independent work",
+    "project": "Predecessor team",
+    "unknown": "Author relationship unverified"
+  },
+  "statuses": {
+    "verified": "Verified",
+    "unverified": "Unverified",
+    "inaccessible": "Source inaccessible"
+  },
+  "entries": [
+    {
+      "id": "bannour-2021-carbon-nlp",
+      "title": "Evaluating the carbon footprint of NLP methods: a survey and analysis of existing tools",
+      "authors": [
+        "Nesrine Bannour",
+        "Sahar Ghannay",
+        "Aurélie Névéol",
+        "Anne-Laure Ligozat"
+      ],
+      "year": 2021,
+      "institutions": [
+        "Université Paris-Saclay",
+        "CNRS",
+        "LISN",
+        "ENSIIE"
+      ],
+      "kind": "conference",
+      "venue": "Workshop on Simple and Efficient Natural Language Processing (SustaiNLP)",
+      "doi": "10.18653/v1/2021.sustainlp-1.2",
+      "url": "https://aclanthology.org/2021.sustainlp-1.2/",
+      "domains": [
+        "ml"
+      ],
+      "origin": "independent",
+      "evidence": [
+        {
+          "tool": "pyjoules",
+          "relationship": "mention",
+          "status": "verified",
+          "url": "https://aclanthology.org/2021.sustainlp-1.2.pdf#page=2",
+          "locator": "§2, Tool selection shortlist (p. 2)",
+          "detail": "The survey includes pyJoules in its initial shortlist of AI energy measurement tools and describes it as a PowerAPI Python library for CPU, RAM, and GPU energy monitoring before narrowing its experimental comparison to tools reporting CO2 equivalents.",
+          "checkedOn": "2026-12-15"
+        }
+      ]
+    },
+    {
+      "id": "ournani-2021-jvm-energy",
+      "title": "Evaluating the Impact of Java Virtual Machines on Energy Consumption",
+      "authors": [
+        "Zakaria Ournani",
+        "Mohammed Chakib Belgaid",
+        "Romain Rouvoy",
+        "Pierre Rust",
+        "Joël Penhoat"
+      ],
+      "year": 2021,
+      "institutions": [
+        "Orange Labs",
+        "Inria",
+        "University of Lille"
+      ],
+      "kind": "conference",
+      "venue": "ACM/IEEE International Symposium on Empirical Software Engineering and Measurement (ESEM)",
+      "doi": "10.1145/3475716.3475774",
+      "url": "https://conf.researchr.org/details/esem-2021/esem-2021-technical-papers/1/Evaluating-the-Impact-of-Java-Virtual-Machines-on-Energy-Consumption",
+      "domains": [
+        "software"
+      ],
+      "origin": "project",
+      "evidence": [
+        {
+          "tool": "jouleit",
+          "relationship": "experimental",
+          "status": "verified",
+          "url": "https://pepite-depot.univ-lille.fr/LIBRE/EDMADIS/2022/2022ULILB033.pdf#page=27",
+          "locator": "Author’s thesis §1.3 and Chapter 7",
+          "detail": "The thesis attributes the JVM comparison to Jouleit and identifies the ESEM paper as the publication from that research.",
+          "checkedOn": "2026-12-15"
+        }
+      ]
+    },
+    {
+      "id": "belgaid-2022-green-coding",
+      "title": "Green Coding: an Empirical Approach to Harness the Energy Consumption of Software Services",
+      "authors": [
+        "Mohammed Chakib Belgaid"
+      ],
+      "year": 2022,
+      "institutions": [
+        "University of Lille",
+        "Inria",
+        "CRIStAL"
+      ],
+      "kind": "phd",
+      "venue": "University of Lille",
+      "doi": null,
+      "url": "https://pepite-depot.univ-lille.fr/LIBRE/EDMADIS/2022/2022ULILB033.pdf",
+      "domains": [
+        "software"
+      ],
+      "origin": "project",
+      "evidence": [
+        {
+          "tool": "joulehunter",
+          "relationship": "experimental",
+          "status": "verified",
+          "url": "https://pepite-depot.univ-lille.fr/LIBRE/EDMADIS/2022/2022ULILB033.pdf#page=88",
+          "locator": "Thesis §4.3.2 and Figs. 4.10–4.12",
+          "detail": "Belgaid integrated JouleHunter as Django middleware to investigate energy hotspots in the request-response cycle.",
+          "checkedOn": "2026-12-15"
+        },
+        {
+          "tool": "pyjoules",
+          "relationship": "mention",
+          "status": "verified",
+          "url": "https://pepite-depot.univ-lille.fr/LIBRE/EDMADIS/2022/2022ULILB033.pdf#page=174",
+          "locator": "Thesis §7.1, Summary of Contributions",
+          "detail": "The thesis describes pyJoules as an output of the research and recommends it for follow-up measurements on regions identified by JouleHunter.",
+          "checkedOn": "2026-12-15"
+        },
+        {
+          "tool": "jouleit",
+          "relationship": "experimental",
+          "status": "verified",
+          "url": "https://pepite-depot.univ-lille.fr/LIBRE/EDMADIS/2022/2022ULILB033.pdf#page=27",
+          "locator": "Thesis §1.3, Tools",
+          "detail": "The author reports using Jouleit to compare Java virtual machines. The JVM conference paper is a separate publication from the same research program.",
+          "checkedOn": "2026-12-15"
+        }
+      ]
+    },
+    {
+      "id": "bessai-2022-fixed-point",
+      "title": "Fixed-Point Code Synthesis Based on Constraint Generation",
+      "authors": [
+        "Sofiane Bessaï",
+        "Dorra Ben Khalifa",
+        "Hanane Benmaghnia",
+        "Matthieu Martel"
+      ],
+      "year": 2022,
+      "institutions": [
+        "University of Perpignan",
+        "Numalis"
+      ],
+      "kind": "conference",
+      "venue": "Design and Architecture for Signal and Image Processing (DASIP)",
+      "doi": "10.1007/978-3-031-12748-9_9",
+      "url": "https://link.springer.com/chapter/10.1007/978-3-031-12748-9_9",
+      "domains": [
+        "software",
+        "hardware"
+      ],
+      "origin": "independent",
+      "evidence": [
+        {
+          "tool": "jouleit",
+          "relationship": "experimental",
+          "status": "verified",
+          "url": "https://perso.univ-perp.fr/mmartel/dasip22.pdf#page=8",
+          "locator": "Results setup and footnote 9",
+          "detail": "The experiments used Jouleit on an Intel machine to estimate CPU, RAM, and integrated GPU energy for fixed-point code.",
+          "checkedOn": "2026-12-15"
+        }
+      ]
+    },
+    {
+      "id": "xue-2022-federated-learning",
+      "title": "An Energy Efficient Specializing DAG Federated Learning Based on Event-Triggered Communication",
+      "authors": [
+        "Xiaofeng Xue",
+        "Haokun Mao",
+        "Qiong Li",
+        "Furong Huang",
+        "Ahmed A. Abd El-Latif"
+      ],
+      "year": 2022,
+      "institutions": [
+        "Harbin Institute of Technology",
+        "Prince Sultan University",
+        "Menoufia University"
+      ],
+      "kind": "article",
+      "venue": "Mathematics",
+      "doi": "10.3390/math10224388",
+      "url": "https://www.mdpi.com/2227-7390/10/22/4388",
+      "domains": [
+        "ml"
+      ],
+      "origin": "independent",
+      "evidence": [
+        {
+          "tool": "pyjoules",
+          "relationship": "experimental",
+          "status": "verified",
+          "url": "https://www.mdpi.com/2227-7390/10/22/4388",
+          "locator": "§5.2.3 and Figs. 9–13",
+          "detail": "The authors used pyJoules for RAPL energy readings in comparisons of federated-learning methods on two datasets.",
+          "checkedOn": "2026-12-15"
+        }
+      ]
+    },
+    {
+      "id": "castellon-2023-multi-robot",
+      "title": "Energy-Efficient Blockchain-Enabled Multi-Robot Coordination for Information Gathering: Theory and Experiments",
+      "authors": [
+        "Cesar E. Castellon",
+        "Tamim Khatib",
+        "Swapnoneel Roy",
+        "Ayan Dutta",
+        "O. Patrick Kreidl",
+        "Ladislau Bölöni"
+      ],
+      "year": 2023,
+      "institutions": [
+        "University of North Florida",
+        "University of Central Florida"
+      ],
+      "kind": "article",
+      "venue": "Electronics",
+      "doi": "10.3390/electronics12204239",
+      "url": "https://www.mdpi.com/2079-9292/12/20/4239",
+      "domains": [
+        "agents",
+        "robotics"
+      ],
+      "origin": "independent",
+      "evidence": [
+        {
+          "tool": "pyrapl",
+          "relationship": "experimental",
+          "status": "verified",
+          "url": "https://www.mdpi.com/2079-9292/12/20/4239",
+          "locator": "Table 1 and §6.2.1, setup and numeric results",
+          "detail": "Table 1 identifies pyRAPL as the energy tool for host-side computation experiments used to evaluate a multi-robot coordination method. The tool evidence concerns the computation benchmark.",
+          "checkedOn": "2026-12-15"
+        }
+      ]
+    },
+    {
+      "id": "zhou-2023-energon",
+      "title": "Energon: Toward Efficient Acceleration of Transformers Using Dynamic Sparse Attention",
+      "authors": [
+        "Zhe Zhou",
+        "Junlin Liu",
+        "Zhenyu Gu",
+        "Guangyu Sun"
+      ],
+      "year": 2023,
+      "institutions": [
+        "Peking University",
+        "Alibaba DAMO Academy"
+      ],
+      "kind": "article",
+      "venue": "IEEE Transactions on Computer-Aided Design of Integrated Circuits and Systems",
+      "doi": "10.1109/TCAD.2022.3170848",
+      "url": "https://doi.org/10.1109/TCAD.2022.3170848",
+      "domains": [
+        "ml",
+        "hardware"
+      ],
+      "origin": "independent",
+      "evidence": [
+        {
+          "tool": "pyrapl",
+          "relationship": "experimental",
+          "status": "verified",
+          "url": "https://arxiv.org/pdf/2110.09310#page=10",
+          "locator": "Evaluation, CPU energy profiling (p. 10) and reference 45 (p. 13)",
+          "detail": "The authors profiled Xeon CPU energy consumption with pyRAPL (linking powerapi-ng/pyRAPL) when comparing Transformer dynamic sparse attention hardware acceleration against CPU and GPU baselines.",
+          "checkedOn": "2026-12-15"
+        }
+      ],
+      "alternateDois": [
+        "10.48550/arXiv.2110.09310"
+      ]
+    },
+    {
+      "id": "agiollo-2024-small-logic-programs",
+      "title": "From large language models to small logic programs: building global explanations from disagreeing local post-hoc explainers",
+      "authors": [
+        "Andrea Agiollo",
+        "Luciano Cavalcante Siebert",
+        "Pradeep K. Murukannaiah",
+        "Andrea Omicini"
+      ],
+      "year": 2024,
+      "institutions": [
+        "University of Bologna",
+        "Delft University of Technology"
+      ],
+      "kind": "article",
+      "venue": "Autonomous Agents and Multi-Agent Systems",
+      "doi": "10.1007/s10458-024-09663-8",
+      "url": "https://research.tudelft.nl/en/publications/from-large-language-models-to-small-logic-programs-building-globa/",
+      "domains": [
+        "llm",
+        "ml"
+      ],
+      "origin": "independent",
+      "evidence": [
+        {
+          "tool": "pyjoules",
+          "relationship": "experimental",
+          "status": "verified",
+          "url": "https://research.tudelft.nl/files/213576024/s10458-024-09663-8.pdf#page=27",
+          "locator": "Efficiency evaluation, BERT and logic programs",
+          "detail": "The paper reports using pyJoules to measure energy for BERT and extracted logic programs, with separate CPU and GPU scenarios.",
+          "checkedOn": "2026-12-15"
+        }
+      ]
+    },
+    {
+      "id": "alizadeh-2024-green-ai",
+      "title": "Green AI: A Preliminary Empirical Study on Energy Consumption in DL Models Across Different Runtime Infrastructures",
+      "authors": [
+        "Negar Alizadeh",
+        "Fernando Castor"
+      ],
+      "year": 2024,
+      "institutions": [
+        "Utrecht University",
+        "University of Twente",
+        "Federal University of Pernambuco"
+      ],
+      "kind": "conference",
+      "venue": "IEEE/ACM International Conference on AI Engineering (CAIN)",
+      "doi": "10.1145/3644815.3644967",
+      "url": "https://research-portal.uu.nl/ws/files/240858722/3644815.3644967.pdf",
+      "domains": [
+        "ml",
+        "software"
+      ],
+      "origin": "independent",
+      "evidence": [
+        {
+          "tool": "pyrapl",
+          "relationship": "experimental",
+          "status": "verified",
+          "url": "https://research.utwente.nl/files/459347644/Green_AI_A_Preliminary_Empirical_Study_on_Energy_Consumption_in_DL_Models_Across_Different_Runtime_Infrastructures.pdf#page=3",
+          "locator": "Measurement methodology and reference 12",
+          "detail": "The authors used pyRAPL for Intel CPU energy in a comparison of deep-learning inference runtimes.",
+          "checkedOn": "2026-12-15"
+        }
+      ],
+      "alternateDois": [
+        "10.48550/arXiv.2402.13640"
+      ]
+    },
+    {
+      "id": "haggstrom-2024-simulation-inference",
+      "title": "Fast, accurate and lightweight sequential simulation-based inference using Gaussian locally linear mappings",
+      "authors": [
+        "Henrik Häggström",
+        "Pedro L. C. Rodrigues",
+        "Geoffroy Oudoumanessah",
+        "Florence Forbes",
+        "Umberto Picchini"
+      ],
+      "year": 2024,
+      "institutions": [
+        "Chalmers University of Technology",
+        "University of Gothenburg",
+        "Université Grenoble Alpes",
+        "Inria",
+        "CNRS",
+        "Université de Lyon"
+      ],
+      "kind": "article",
+      "venue": "Transactions on Machine Learning Research",
+      "doi": null,
+      "url": "https://openreview.net/pdf?id=Q0nzpRcwWn",
+      "domains": [
+        "ml"
+      ],
+      "origin": "independent",
+      "evidence": [
+        {
+          "tool": "pyjoules",
+          "relationship": "experimental",
+          "status": "verified",
+          "url": "https://research.chalmers.se/publication/545473/file/545473_Fulltext.pdf#page=14",
+          "locator": "§5.5, Resource requirement metrics",
+          "detail": "The authors measured Intel CPU and DRAM energy for four simulation-based inference methods using pyJoules.",
+          "checkedOn": "2026-12-15"
+        }
+      ]
+    },
+    {
+      "id": "rodriguez-2024-ml-energy-slr",
+      "title": "Evaluating the Energy Consumption of Machine Learning: Systematic Literature Review and Experiments",
+      "authors": [
+        "Charlotte Rodriguez",
+        "Laura Degioanni",
+        "Laetitia Kameni",
+        "Richard Vidal",
+        "Giovanni Neglia"
+      ],
+      "year": 2024,
+      "institutions": [
+        "Accenture Labs",
+        "Inria",
+        "Université Côte d'Azur"
+      ],
+      "kind": "preprint",
+      "venue": "arXiv / HAL",
+      "doi": "10.48550/arXiv.2408.15128",
+      "url": "https://arxiv.org/abs/2408.15128",
+      "domains": [
+        "ml",
+        "software"
+      ],
+      "origin": "independent",
+      "evidence": [
+        {
+          "tool": "pyjoules",
+          "relationship": "mention",
+          "status": "verified",
+          "url": "https://arxiv.org/pdf/2408.15128#page=49",
+          "locator": "§2 (p. 6), Appendix A.1 (p. 49), and links L28/L32 (p. 52)",
+          "detail": "The systematic literature review catalogs pyJoules (linking powerapi-ng/pyJoules and its documentation) among standalone tools for measuring Intel CPU, RAM, and NVIDIA GPU energy in ML workloads.",
+          "checkedOn": "2026-12-15"
+        }
+      ]
+    },
+    {
+      "id": "weilenmann-2024-memristor",
+      "title": "Single neuromorphic memristor closely emulates multiple synaptic mechanisms for energy efficient neural networks",
+      "authors": [
+        "Christoph Weilenmann",
+        "Alexandros Nikolaos Ziogas",
+        "Till Zellweger",
+        "Kevin Portner",
+        "Marko Mladenović",
+        "Manasa Kaniselvan",
+        "Timoleon Moraitis",
+        "Mathieu Luisier",
+        "Alexandros Emboras"
+      ],
+      "year": 2024,
+      "institutions": [
+        "ETH Zurich",
+        "Noemon AG"
+      ],
+      "kind": "article",
+      "venue": "Nature Communications",
+      "doi": "10.1038/s41467-024-51093-3",
+      "url": "https://www.nature.com/articles/s41467-024-51093-3",
+      "domains": [
+        "ml",
+        "hardware"
+      ],
+      "origin": "independent",
+      "evidence": [
+        {
+          "tool": "pyjoules",
+          "relationship": "experimental",
+          "status": "verified",
+          "url": "https://pmc.ncbi.nlm.nih.gov/articles/PMC11322324/pdf/#page=10",
+          "locator": "Methods, GPU energy measurement",
+          "detail": "The ETH Zurich team used pyJoules through NVIDIA NVML for repeated GPU kernel measurements in a comparison with a neuromorphic memristor implementation.",
+          "checkedOn": "2026-12-15"
+        }
+      ]
+    },
+    {
+      "id": "wilkins-llm-serving",
+      "title": "Offline Energy-Optimal LLM Serving: Workload-Based Energy Models for LLM Inference on Heterogeneous Systems",
+      "authors": [
+        "Grant Wilkins",
+        "Srinivasan Keshav",
+        "Richard Mortier"
+      ],
+      "year": 2024,
+      "institutions": [
+        "University of Cambridge"
+      ],
+      "kind": "article",
+      "venue": "ACM SIGEnergy Energy Informatics Review (HotCarbon 2024)",
+      "doi": "10.1145/3727200.3727217",
+      "url": "https://doi.org/10.1145/3727200.3727217",
+      "domains": [
+        "llm"
+      ],
+      "origin": "independent",
+      "evidence": [
+        {
+          "tool": "pyjoules",
+          "relationship": "experimental",
+          "status": "verified",
+          "url": "https://hotcarbon.org/assets/2024/pdf/hotcarbon24-final30.pdf#page=2",
+          "locator": "§3.2.1, NVIDIA GPUs",
+          "detail": "The Cambridge team used pyJoules/NVML for GPU energy during LLM inference on an Argonne testbed. CPU power came from AMD μProf.",
+          "checkedOn": "2026-12-15"
+        },
+        {
+          "tool": "pyjoules",
+          "relationship": "dependency",
+          "status": "verified",
+          "url": "https://github.com/grantwilkins/energy-inference/blob/main/cuda/open-source-cuda.py",
+          "locator": "Companion artifact, open-source CUDA profiler",
+          "detail": "The linked research artifact imports pyJoules EnergyContext and NvidiaGPUDomain for its profiling workflow.",
+          "checkedOn": "2026-12-15"
+        }
+      ],
+      "alternateDois": [
+        "10.48550/arXiv.2407.04014"
+      ],
+      "softwareUrl": "https://github.com/grantwilkins/energy-inference"
+    },
+    {
+      "id": "zemanek-2024-k-anonymisation",
+      "title": "Exploring the Impact of K-Anonymisation on the Energy Efficiency of Machine Learning Algorithms",
+      "authors": [
+        "Vit Zemanek",
+        "Yixin Hu",
+        "Pepijn de Reus",
+        "Ana Oprescu",
+        "Ivano Malavolta"
+      ],
+      "year": 2024,
+      "institutions": [
+        "University of Amsterdam",
+        "Vrije Universiteit Amsterdam"
+      ],
+      "kind": "conference",
+      "venue": "IEEE International Conference on ICT for Sustainability (ICT4S)",
+      "doi": "10.1109/ICT4S64576.2024.00022",
+      "url": "https://research.vu.nl/en/publications/exploring-the-impact-of-k-anonymisation-on-the-energy-efficiency-/",
+      "domains": [
+        "ml"
+      ],
+      "origin": "independent",
+      "evidence": [
+        {
+          "tool": "pyrapl",
+          "relationship": "experimental",
+          "status": "verified",
+          "url": "https://pure.uva.nl/ws/files/245902508/Exploring_the_Impact_of_K-Anonymisation_on_the_Energy_Efficiency_of_Machine_Learning_Algorithms.pdf#page=5",
+          "locator": "§III-C, Energy Consumption Measurement",
+          "detail": "The study used pyRAPL to measure energy during training on original and k-anonymised datasets.",
+          "checkedOn": "2026-12-15"
+        }
+      ]
+    },
+    {
+      "id": "akcal-2025-locs-net",
+      "title": "LoCS-Net: Localizing convolutional spiking neural network for fast visual place recognition",
+      "authors": [
+        "Ugur Akcal",
+        "Ivan Georgiev Raikov",
+        "Ekaterina Dmitrievna Gribkova",
+        "Anwesa Choudhuri",
+        "Seung Hyun Kim",
+        "Mattia Gazzola",
+        "Rhanor Gillette",
+        "Ivan Soltesz",
+        "Girish Chowdhary"
+      ],
+      "year": 2025,
+      "institutions": [
+        "University of Illinois Urbana-Champaign",
+        "Stanford University"
+      ],
+      "kind": "article",
+      "venue": "Frontiers in Neurorobotics",
+      "doi": "10.3389/fnbot.2024.1490267",
+      "url": "https://www.frontiersin.org/journals/neurorobotics/articles/10.3389/fnbot.2024.1490267/full",
+      "domains": [
+        "ml",
+        "hardware",
+        "robotics"
+      ],
+      "origin": "independent",
+      "evidence": [
+        {
+          "tool": "pyjoules",
+          "relationship": "experimental",
+          "status": "verified",
+          "url": "https://www.frontiersin.org/journals/neurorobotics/articles/10.3389/fnbot.2024.1490267/full",
+          "locator": "§4.4, Neuromorphic hardware deployment",
+          "detail": "The authors used pyJoules to measure energy per inference on an Intel NUC and NVIDIA RTX 3060. They used a USB tester for the Loihi platform.",
+          "checkedOn": "2026-12-15"
+        }
+      ]
+    },
+    {
+      "id": "amidirad-2025-xai-energy",
+      "title": "Energy Efficiency of Explainable AI Methods",
+      "authors": [
+        "D. H. T. Amidirad"
+      ],
+      "year": 2025,
+      "institutions": [
+        "University of Amsterdam"
+      ],
+      "kind": "bachelors",
+      "venue": "University of Amsterdam bachelor’s thesis",
+      "doi": null,
+      "url": "https://scripties.uba.uva.nl/search?id=record_56765",
+      "domains": [
+        "ml"
+      ],
+      "origin": "independent",
+      "evidence": [
+        {
+          "tool": "pyrapl",
+          "relationship": "experimental",
+          "status": "verified",
+          "url": "https://scripties.uba.uva.nl/search?id=record_56765",
+          "locator": "University repository abstract",
+          "detail": "The abstract reports measuring the resource use of LIME and SHAP with pyRAPL and psutil. The full thesis is embargoed.",
+          "checkedOn": "2026-12-15"
+        }
+      ]
+    },
+    {
+      "id": "automl-uprc-2025-energy-measurement",
+      "title": "Random Forest Tuning and Energy Analysis",
+      "authors": [
+        "AutoML-UPRC"
+      ],
+      "year": 2025,
+      "institutions": [],
+      "kind": "software",
+      "venue": "GitHub research software",
+      "doi": null,
+      "url": "https://github.com/automl-uprc/ml-energy-measurement",
+      "domains": [
+        "ml"
+      ],
+      "origin": "independent",
+      "evidence": [
+        {
+          "tool": "pyrapl",
+          "relationship": "dependency",
+          "status": "verified",
+          "url": "https://github.com/automl-uprc/ml-energy-measurement/blob/main/tools/measurement_tools/pyRAPL/rf_pyRAPL.py",
+          "locator": "pyRAPL measurement script",
+          "detail": "The Random Forest benchmark artifact imports pyRAPL and instantiates a package-energy measurement.",
+          "checkedOn": "2026-12-15"
+        },
+        {
+          "tool": "pyjoules",
+          "relationship": "dependency",
+          "status": "verified",
+          "url": "https://github.com/automl-uprc/ml-energy-measurement/blob/main/tools/measurement_tools/pyJoules/rf_pyJoules.py",
+          "locator": "pyJoules measurement script",
+          "detail": "The parallel benchmark script imports the pyJoules measurement decorator and RAPL package domain.",
+          "checkedOn": "2026-12-15"
+        }
+      ]
+    },
+    {
+      "id": "el-bahri-2025-whisper-energy",
+      "title": "Comparative Analysis of Energy Consumption and Carbon Footprint in Automatic Speech Recognition Systems: A Case Study Comparing Whisper and Google Speech-to-Text",
+      "authors": [
+        "Jalal El Bahri",
+        "Mohamed Kouissi",
+        "Mohammed Achkari Begdouri"
+      ],
+      "year": 2025,
+      "institutions": [
+        "Abdelmalek Essaâdi University"
+      ],
+      "kind": "conference",
+      "venue": "International Conference on Sustainable Computing and Green Technologies (SCGT)",
+      "doi": "10.3390/cmsf2025010006",
+      "url": "https://www.mdpi.com/2813-0324/10/1/6",
+      "domains": [
+        "ml"
+      ],
+      "origin": "independent",
+      "evidence": [
+        {
+          "tool": "pyjoules",
+          "relationship": "experimental",
+          "status": "verified",
+          "url": "https://www.mdpi.com/2813-0324/10/1/6",
+          "locator": "§§2.3–2.4 and reference 13",
+          "detail": "The methods report using “PyJoule” alongside two other tools for local speech-recognition runs. Reference 13 identifies the powerapi-ng/pyJoules repository. The stated package version was not independently confirmed.",
+          "checkedOn": "2026-12-15"
+        }
+      ]
+    },
+    {
+      "id": "irisa-2025-modeb",
+      "title": "Multi-Objective Debloating: from automatic vulnerability fixing to enhancing energy consumption, build and testing performances",
+      "authors": [],
+      "year": 2025,
+      "institutions": [
+        "IRISA",
+        "Université Bretagne Sud"
+      ],
+      "kind": "proposal",
+      "venue": "IRISA doctoral research proposal (director Salah Sadou)",
+      "doi": null,
+      "url": "https://www.irisa.fr/en/node/1635",
+      "domains": [
+        "software"
+      ],
+      "origin": "independent",
+      "evidence": [
+        {
+          "tool": "jouleit",
+          "relationship": "planned",
+          "status": "verified",
+          "url": "https://www.irisa.fr/en/node/1635",
+          "locator": "IRISA proposal, methodology",
+          "detail": "The proposal names PowerAPI/Jouleit as a planned energy-measurement tool. The proposal reports no measurements from this plan.",
+          "checkedOn": "2026-12-15"
+        }
+      ]
+    },
+    {
+      "id": "kifetew-2025-test-generation",
+      "title": "On the Energy Consumption of Test Generation",
+      "authors": [
+        "Fitsum Kifetew",
+        "Davide Prandi",
+        "Angelo Susi"
+      ],
+      "year": 2025,
+      "institutions": [
+        "Fondazione Bruno Kessler"
+      ],
+      "kind": "preprint",
+      "venue": "arXiv",
+      "doi": "10.48550/arXiv.2501.09657",
+      "url": "https://arxiv.org/abs/2501.09657",
+      "domains": [
+        "software"
+      ],
+      "origin": "independent",
+      "evidence": [
+        {
+          "tool": "pyjoules",
+          "relationship": "mention",
+          "status": "verified",
+          "url": "https://arxiv.org/pdf/2501.09657#page=2",
+          "locator": "Measurement tool selection and future work",
+          "detail": "The authors discuss pyJoules for Python and suggest a future extension. They used Java measurement tools for the reported experiments.",
+          "checkedOn": "2026-12-15"
+        }
+      ]
+    },
+    {
+      "id": "raffin-2025-cpu-energy",
+      "title": "Dissecting the Software-Based Measurement of CPU Energy Consumption: A Comparative Analysis",
+      "authors": [
+        "Guillaume Raffin",
+        "Denis Trystram"
+      ],
+      "year": 2025,
+      "institutions": [
+        "Université Grenoble Alpes",
+        "CNRS",
+        "Inria",
+        "Grenoble INP",
+        "LIG",
+        "Bull SAS"
+      ],
+      "kind": "article",
+      "venue": "IEEE Transactions on Parallel and Distributed Systems",
+      "doi": "10.1109/TPDS.2024.3492336",
+      "url": "https://doi.org/10.1109/TPDS.2024.3492336",
+      "domains": [
+        "software"
+      ],
+      "origin": "independent",
+      "evidence": [
+        {
+          "tool": "pyjoules",
+          "relationship": "mention",
+          "status": "verified",
+          "url": "https://arxiv.org/pdf/2401.15985#page=3",
+          "locator": "§III, Polling loop timing analysis (p. 3) and reference 36 (p. 13)",
+          "detail": "The authors cite pyJoules when analyzing how sleep-based polling loops introduce timing variability and limit high-frequency RAPL sampling.",
+          "checkedOn": "2026-12-15"
+        }
+      ],
+      "alternateDois": [
+        "10.48550/arXiv.2401.15985"
+      ]
+    },
+    {
+      "id": "rahman-2025-chatgpt-neural-architecture",
+      "title": "An automated multi parameter neural architecture discovery framework using ChatGPT in the backend",
+      "authors": [
+        "Md Hafizur Rahman",
+        "Zafaryab Haider",
+        "Prabuddha Chakraborty"
+      ],
+      "year": 2025,
+      "institutions": [
+        "University of Maine"
+      ],
+      "kind": "article",
+      "venue": "Scientific Reports",
+      "doi": "10.1038/s41598-025-97378-5",
+      "url": "https://www.nature.com/articles/s41598-025-97378-5",
+      "domains": [
+        "ml"
+      ],
+      "origin": "independent",
+      "evidence": [
+        {
+          "tool": "pyjoules",
+          "relationship": "experimental",
+          "status": "verified",
+          "url": "https://www.nature.com/articles/s41598-025-97378-5",
+          "locator": "Experimental analysis and results",
+          "detail": "The authors used pyJoules for CPU and GPU energy during neural architecture search and training on an A100-equipped machine. ChatGPT supported the search workflow.",
+          "checkedOn": "2026-12-15"
+        }
+      ]
+    },
+    {
+      "id": "rubei-2025-prompt-energy",
+      "title": "Prompt engineering and its implications on the energy consumption of Large Language Models",
+      "authors": [
+        "Riccardo Rubei",
+        "Aicha Moussaid",
+        "Claudio Di Sipio",
+        "Davide Di Ruscio"
+      ],
+      "year": 2025,
+      "institutions": [
+        "University of L'Aquila"
+      ],
+      "kind": "conference",
+      "venue": "IEEE/ACM International Workshop on Green and Sustainable Software (GREENS)",
+      "doi": "10.1109/GREENS66463.2025.00014",
+      "url": "https://doi.org/10.1109/GREENS66463.2025.00014",
+      "domains": [
+        "llm",
+        "software"
+      ],
+      "origin": "independent",
+      "evidence": [
+        {
+          "tool": "pyrapl",
+          "relationship": "mention",
+          "status": "verified",
+          "url": "https://arxiv.org/pdf/2501.05899#page=2",
+          "locator": "Introduction (pp. 1–2) and reference 5 (p. 7)",
+          "detail": "The paper cites powerapi-ng/pyRAPL among existing software energy-monitoring frameworks while using CodeCarbon for its prompt-engineering experiments.",
+          "checkedOn": "2026-12-15"
+        }
+      ],
+      "alternateDois": [
+        "10.48550/arXiv.2501.05899"
+      ]
+    },
+    {
+      "id": "ternava-2025-feature-reduction",
+      "title": "On the Effect of Feature Reduction on Energy Consumption: An Exploratory Study",
+      "authors": [
+        "Xhevahire Tërnava",
+        "Romain Lefeuvre",
+        "Quentin Perez",
+        "Djamel Eddine Khelladi",
+        "Mathieu Acher",
+        "Benoît Combemale"
+      ],
+      "year": 2025,
+      "institutions": [
+        "Télécom Paris",
+        "Institut Polytechnique de Paris",
+        "Université de Rennes",
+        "Inria",
+        "IRISA",
+        "INSA Rennes",
+        "CNRS",
+        "Institut universitaire de France"
+      ],
+      "kind": "conference",
+      "venue": "ACM International Systems and Software Product Line Conference (SPLC)",
+      "doi": "10.1145/3744915.3748463",
+      "url": "https://research.romainlefeuvre.com/publication/splc25/",
+      "domains": [
+        "software"
+      ],
+      "origin": "independent",
+      "evidence": [
+        {
+          "tool": "jouleit",
+          "relationship": "experimental",
+          "status": "verified",
+          "url": "https://ternava.github.io/supp/SPLC25-presentation.pdf#page=6",
+          "locator": "Author slides, methods for built-in and on-demand reduction",
+          "detail": "The authors explicitly identify Jouleit as the RAPL-based energy tool for both series of feature-reduction experiments.",
+          "checkedOn": "2026-12-15"
+        }
+      ]
+    },
+    {
+      "id": "uchendu-2025-a2perf",
+      "title": "A2Perf: Benchmarking Autonomous Agents End-to-End in Realistic Domains",
+      "authors": [
+        "Ikechukwu Uchendu",
+        "Jason Jabbour",
+        "Korneel Van den Bergh",
+        "Joel Runevic",
+        "Matthew Stewart",
+        "Jeffrey Ma",
+        "Srivatsan Krishnan",
+        "Izzeddin Gur",
+        "Austin Huang",
+        "Colton Bishop",
+        "Paige Bailey",
+        "Joe Wenjie Jiang",
+        "Ebrahim M. Songhori",
+        "Sergio Guadarrama",
+        "Jie Tan",
+        "Jordan K. Terry",
+        "Aleksandra Faust",
+        "Vijay Janapa Reddi"
+      ],
+      "year": 2025,
+      "institutions": [
+        "Harvard University",
+        "Delft University of Technology",
+        "Google DeepMind",
+        "Farama Foundation"
+      ],
+      "kind": "conference",
+      "venue": "ICML Workshop on Championing Open-source Development in Machine Learning (CODEML)",
+      "doi": null,
+      "url": "https://openreview.net/pdf?id=ETrYbzKjat",
+      "domains": [
+        "agents",
+        "ml"
+      ],
+      "origin": "independent",
+      "evidence": [
+        {
+          "tool": "pyrapl",
+          "relationship": "mention",
+          "status": "verified",
+          "url": "https://arxiv.org/pdf/2503.03056#page=31",
+          "locator": "Appendix, Software Usage",
+          "detail": "The paper names pyRAPL when describing its CodeCarbon-backed harness.",
+          "checkedOn": "2026-12-15"
+        },
+        {
+          "tool": "pyrapl",
+          "relationship": "dependency",
+          "status": "unverified",
+          "url": "https://github.com/Farama-Foundation/A2Perf",
+          "locator": "Benchmark repository, system metrics setup",
+          "detail": "The repository wires in CodeCarbon. An execution path through the powerapi-ng/pyRAPL package remains unverified.",
+          "checkedOn": "2026-12-15"
+        }
+      ],
+      "alternateTitles": [
+        "A2Perf: Real-World Autonomous Agents Benchmark"
+      ],
+      "alternateDois": [
+        "10.48550/arXiv.2503.03056"
+      ],
+      "softwareUrl": "https://github.com/Farama-Foundation/A2Perf"
+    },
+    {
+      "id": "agentic-workflows-2026-openreview",
+      "title": "Performance and Energy Implications of Designing Efficient Agentic Workflows: Pitfalls and Opportunities",
+      "authors": [],
+      "year": 2026,
+      "institutions": [],
+      "kind": "preprint",
+      "venue": "OpenReview submission under review",
+      "doi": null,
+      "url": "https://openreview.net/forum?id=2vjbWZLQJ0",
+      "domains": [
+        "agents",
+        "llm"
+      ],
+      "origin": "unknown",
+      "evidence": [
+        {
+          "tool": "pyrapl",
+          "relationship": "experimental",
+          "status": "inaccessible",
+          "url": "https://openreview.net/forum?id=2vjbWZLQJ0&noteId=xh86JYjvSj",
+          "locator": "Author response on energy measurement",
+          "detail": "An indexed mirror attributes CPU retrieval-energy measurements to pyRAPL. The original OpenReview response could not be accessed for verification.",
+          "checkedOn": "2026-12-15"
+        }
+      ]
+    },
+    {
+      "id": "akcal-2026-s2act",
+      "title": "S2Act: Simple Spiking Actor",
+      "authors": [
+        "Ugur Akcal",
+        "Seung Hyun Kim",
+        "Mikihisa Yuasa",
+        "Hamid Osooli",
+        "Jiarui Sun",
+        "Ribhav Sahu",
+        "Mattia Gazzola",
+        "Huy T. Tran",
+        "Girish Chowdhary"
+      ],
+      "year": 2026,
+      "institutions": [
+        "University of Illinois Urbana-Champaign"
+      ],
+      "kind": "preprint",
+      "venue": "arXiv",
+      "doi": "10.48550/arXiv.2603.15725",
+      "url": "https://arxiv.org/abs/2603.15725",
+      "domains": [
+        "agents",
+        "ml",
+        "hardware",
+        "robotics"
+      ],
+      "origin": "independent",
+      "evidence": [
+        {
+          "tool": "pyjoules",
+          "relationship": "experimental",
+          "status": "verified",
+          "url": "https://arxiv.org/pdf/2603.15725#page=5",
+          "locator": "Experimental evaluation (p. 5) and reference 44 (p. 8)",
+          "detail": "The authors used pyJoules (citing Belgaid, Rouvoy, and Seinturier, 2019) to measure CPU and GPU energy per inference for spiking reinforcement-learning control agents.",
+          "checkedOn": "2026-12-15"
+        }
+      ]
+    },
+    {
+      "id": "alba-2026-metaheuristics",
+      "title": "Energy-Aware Metaheuristics",
+      "authors": [
+        "Enrique Alba",
+        "Tomohiro Harada",
+        "Gabriel Luque"
+      ],
+      "year": 2026,
+      "institutions": [
+        "University of Málaga",
+        "Saitama University"
+      ],
+      "kind": "conference",
+      "venue": "ACM Genetic and Evolutionary Computation Conference (GECCO)",
+      "doi": "10.1145/3795095.3805196",
+      "url": "https://arxiv.org/abs/2602.06595",
+      "domains": [
+        "ml",
+        "software"
+      ],
+      "origin": "independent",
+      "evidence": [
+        {
+          "tool": "pyrapl",
+          "relationship": "experimental",
+          "status": "verified",
+          "url": "https://arxiv.org/pdf/2602.06595#page=5",
+          "locator": "Experimental setup, energy measurement",
+          "detail": "The authors used pyRAPL to measure CPU and DRAM energy per execution of optimization operators.",
+          "checkedOn": "2026-12-15"
+        }
+      ],
+      "alternateDois": [
+        "10.48550/arXiv.2602.06595"
+      ]
+    },
+    {
+      "id": "ali-2026-supervised-ml-energy",
+      "title": "Benchmarking Energy Efficiency of Supervised Machine Learning Models on Multi-Domain Classification Datasets",
+      "authors": [
+        "Aamir Ali",
+        "Rohail Qamar",
+        "Raheela Asif",
+        "Saman Hina"
+      ],
+      "year": 2026,
+      "institutions": [
+        "Aga Khan University",
+        "NED University of Engineering & Technology",
+        "Imperial College London"
+      ],
+      "kind": "article",
+      "venue": "Information",
+      "doi": "10.3390/info17070652",
+      "url": "https://www.mdpi.com/2078-2489/17/7/652",
+      "domains": [
+        "ml"
+      ],
+      "origin": "independent",
+      "evidence": [
+        {
+          "tool": "pyrapl",
+          "relationship": "experimental",
+          "status": "verified",
+          "url": "https://www.mdpi.com/2078-2489/17/7/652",
+          "locator": "Abstract, RQ2 and measurement methodology",
+          "detail": "The authors used pyRAPL for CPU-side measurements of preprocessing, training, and inference in a benchmark of ten supervised machine-learning algorithms.",
+          "checkedOn": "2026-12-15"
+        }
+      ]
+    },
+    {
+      "id": "alizadeh-2026-ai-assisted-coding",
+      "title": "The cost of AI-assisted coding: An extensive investigation of energy vs. accuracy in language models",
+      "authors": [
+        "Negar Alizadeh",
+        "Boris Belchev",
+        "Nishant Saurabh",
+        "Patricia Kelbert",
+        "Fernando Castor"
+      ],
+      "year": 2026,
+      "institutions": [
+        "Utrecht University",
+        "University of Twente",
+        "Fraunhofer IESE"
+      ],
+      "kind": "article",
+      "venue": "Empirical Software Engineering",
+      "doi": "10.1007/s10664-026-10984-3",
+      "url": "https://doi.org/10.1007/s10664-026-10984-3",
+      "domains": [
+        "llm",
+        "software"
+      ],
+      "origin": "independent",
+      "evidence": [
+        {
+          "tool": "pyrapl",
+          "relationship": "experimental",
+          "status": "verified",
+          "url": "https://arxiv.org/pdf/2412.00329v3#page=9",
+          "locator": "Energy measurement protocol, CPU counters and idle baseline",
+          "detail": "The authors report using pyRAPL to read CPU energy during code-generation benchmark runs and to measure an idle baseline. GPU energy was measured separately.",
+          "checkedOn": "2026-12-15"
+        }
+      ],
+      "alternateTitles": [
+        "Language Models in Software Development Tasks: An Experimental Analysis of Energy and Accuracy"
+      ],
+      "alternateDois": [
+        "10.48550/arXiv.2412.00329"
+      ]
+    },
+    {
+      "id": "cannizza-2026-curated-tools",
+      "title": "A Curated List of Open-Source Software-Only Energy Efficiency Measurement Tools: A Github Mining Study",
+      "authors": [
+        "Manuela Bechara Cannizza",
+        "Michel Albonico"
+      ],
+      "year": 2026,
+      "institutions": [
+        "Federal University of Technology - Paraná",
+        "University of Southern Denmark"
+      ],
+      "kind": "conference",
+      "venue": "IEEE International Conference on Software Architecture Companion (ICSA-C)",
+      "doi": "10.1109/ICSA-C68850.2026.00068",
+      "url": "https://doi.org/10.1109/ICSA-C68850.2026.00068",
+      "domains": [
+        "software"
+      ],
+      "origin": "independent",
+      "evidence": [
+        {
+          "tool": "pyrapl",
+          "relationship": "mention",
+          "status": "verified",
+          "url": "https://arxiv.org/pdf/2603.21772#page=3",
+          "locator": "Curated repository table, entry R86 (p. 3)",
+          "detail": "The GitHub mining study curates powerapi-ng/pyRAPL (R86) among open-source software-only energy measurement tools.",
+          "checkedOn": "2026-12-15"
+        },
+        {
+          "tool": "pyjoules",
+          "relationship": "mention",
+          "status": "verified",
+          "url": "https://arxiv.org/pdf/2603.21772#page=3",
+          "locator": "Curated repository table, entry R96 (p. 3)",
+          "detail": "The GitHub mining study curates powerapi-ng/pyJoules (R96) among open-source software-only energy measurement tools.",
+          "checkedOn": "2026-12-15"
+        }
+      ],
+      "alternateDois": [
+        "10.48550/arXiv.2603.21772"
+      ]
+    },
+    {
+      "id": "fink-2026-radiology-llm",
+      "title": "How green are large language models for radiology report labelling? Comparing human, rule-based and hybrid workflows",
+      "authors": [
+        "Matthias A. Fink",
+        "Arved Bischoff",
+        "Edem Atsiatorme",
+        "Alexander Kremer",
+        "Jonas Kroschke",
+        "Martin Moll",
+        "Patrick Stein",
+        "Veronika Riebl",
+        "Timo Leichenich",
+        "Hans-Ulrich Kauczor",
+        "Kai Schlamp"
+      ],
+      "year": 2026,
+      "institutions": [
+        "University Hospital Heidelberg",
+        "German Center for Lung Research",
+        "University of Heidelberg"
+      ],
+      "kind": "article",
+      "venue": "Insights into Imaging",
+      "doi": "10.1186/s13244-026-02289-2",
+      "url": "https://link.springer.com/article/10.1186/s13244-026-02289-2",
+      "domains": [
+        "llm",
+        "radiology"
+      ],
+      "origin": "independent",
+      "evidence": [
+        {
+          "tool": "pyjoules",
+          "relationship": "experimental",
+          "status": "verified",
+          "url": "https://link.springer.com/article/10.1186/s13244-026-02289-2",
+          "locator": "Methods, local hosting and energy measurement",
+          "detail": "The researchers used pyJoules with CPU and GPU energy counters on a workstation hosting open-weight models for radiology report labelling.",
+          "checkedOn": "2026-12-15"
+        }
+      ]
+    },
+    {
+      "id": "goyal-2026-encode",
+      "title": "EnCoDe: Energy Estimation of Source Code At Design-Time",
+      "authors": [
+        "Shailender Goyal",
+        "Akhila Matathammal",
+        "Karthik Vaidhyanathan"
+      ],
+      "year": 2026,
+      "institutions": [
+        "International Institute of Information Technology Hyderabad"
+      ],
+      "kind": "conference",
+      "venue": "ACM International Conference on Evaluation and Assessment in Software Engineering (EASE)",
+      "doi": "10.48550/arXiv.2605.00504",
+      "url": "https://sa4s-serc.github.io/encode/",
+      "domains": [
+        "software",
+        "ml"
+      ],
+      "origin": "independent",
+      "evidence": [
+        {
+          "tool": "pyrapl",
+          "relationship": "comparison",
+          "status": "verified",
+          "url": "https://arxiv.org/pdf/2605.00504#page=7",
+          "locator": "RQ1 evaluation protocol (p. 7) and Fig. 6 (p. 8)",
+          "detail": "The researchers compared summed PowerLens block-level values with pyRAPL whole-program measurements on the same Python programs.",
+          "checkedOn": "2026-12-15"
+        }
+      ]
+    },
+    {
+      "id": "gulu-zada-2026-llm-refactoring",
+      "title": "Balancing Green and Clean Code: Prompting for LLM-Based Refactoring",
+      "authors": [
+        "Feray Gulu-zada",
+        "Hina Anwar"
+      ],
+      "year": 2026,
+      "institutions": [
+        "University of Tartu"
+      ],
+      "kind": "conference",
+      "venue": "ACM/IEEE International Symposium on Empirical Software Engineering and Measurement (ESEM)",
+      "doi": "10.4230/LIPIcs.ESEM.2026.29",
+      "url": "https://drops.dagstuhl.de/entities/document/10.4230/LIPIcs.ESEM.2026.29",
+      "domains": [
+        "llm",
+        "software"
+      ],
+      "origin": "independent",
+      "evidence": [
+        {
+          "tool": "pyrapl",
+          "relationship": "experimental",
+          "status": "verified",
+          "url": "https://drops.dagstuhl.de/storage/00lipics/lipics-vol394-esem2026/LIPIcs.ESEM.2026.29/LIPIcs.ESEM.2026.29.pdf#page=7",
+          "locator": "§3.7, Metrics table (p. 7)",
+          "detail": "The authors used Intel RAPL via pyRAPL (µJ) to measure CPU energy consumption of original and LLM-refactored Python programs.",
+          "checkedOn": "2026-12-15"
+        }
+      ]
+    },
+    {
+      "id": "hamilton-palicki-2026-open-llms",
+      "title": "Don’t Look up: Evaluating the Tradeoff Between Performance and Sustainability of Text Classification Using Open LLMs",
+      "authors": [
+        "Sean Hamilton-Palicki",
+        "Isaac Bravo",
+        "Clint Claessen"
+      ],
+      "year": 2026,
+      "institutions": [
+        "Technical University of Munich",
+        "University of Salzburg"
+      ],
+      "kind": "article",
+      "venue": "Social Science Computer Review",
+      "doi": "10.1177/08944393261473230",
+      "url": "https://journals.sagepub.com/doi/10.1177/08944393261473230",
+      "domains": [
+        "llm"
+      ],
+      "origin": "independent",
+      "evidence": [
+        {
+          "tool": "pyrapl",
+          "relationship": "mention",
+          "status": "verified",
+          "url": "https://journals.sagepub.com/doi/10.1177/08944393261473230",
+          "locator": "Methods, system-level energy monitoring",
+          "detail": "The paper names pyRAPL in its explanation of CodeCarbon’s CPU energy measurement.",
+          "checkedOn": "2026-12-15"
+        },
+        {
+          "tool": "pyrapl",
+          "relationship": "dependency",
+          "status": "unverified",
+          "url": "https://github.com/mlco2/codecarbon/blob/master/codecarbon/core/rapl.py",
+          "locator": "CodeCarbon RAPL implementation",
+          "detail": "The current CodeCarbon source has its own RAPL reader. Use of the separate pyRAPL package in the reported runs remains unverified.",
+          "checkedOn": "2026-12-15"
+        }
+      ]
+    },
+    {
+      "id": "masthan-ali-2026-llm-codegen-slr",
+      "title": "Energy-Efficient Code Generation Using Large Language Models: A Systematic Literature Review",
+      "authors": [
+        "Sabiya Banu Masthan Ali",
+        "Syed Muhammad Danish",
+        "Aroosa Hameed",
+        "Oussema Kirmani",
+        "Gautam Srivastava"
+      ],
+      "year": 2026,
+      "institutions": [],
+      "kind": "preprint",
+      "venue": "arXiv",
+      "doi": "10.48550/arXiv.2603.00989",
+      "url": "https://arxiv.org/abs/2603.00989",
+      "domains": [
+        "llm",
+        "software"
+      ],
+      "origin": "independent",
+      "evidence": [
+        {
+          "tool": "pyjoules",
+          "relationship": "mention",
+          "status": "verified",
+          "url": "https://arxiv.org/pdf/2603.00989#page=12",
+          "locator": "Table XII (p. 8), measurement tools synthesis (p. 12), and reference 98 (p. 21)",
+          "detail": "The systematic literature review catalogs pyJoules (citing Belgaid, d'Azémar, and Rouvoy) among software energy-measurement tools adopted in LLM code-generation studies.",
+          "checkedOn": "2026-12-15"
+        }
+      ]
+    },
+    {
+      "id": "shany-2026-watts-and-debts",
+      "title": "Watts and Debts of Agentic Frameworks: An Empirical Study (Registered Report)",
+      "authors": [
+        "Aneetta Sara Shany",
+        "Chandrasekar Sridhar",
+        "Karthik Vaidhyanathan"
+      ],
+      "year": 2026,
+      "institutions": [
+        "International Institute of Information Technology Hyderabad"
+      ],
+      "kind": "proposal",
+      "venue": "ESEM registered report / arXiv",
+      "doi": "10.48550/arXiv.2606.10702",
+      "url": "https://arxiv.org/abs/2606.10702",
+      "domains": [
+        "agents",
+        "llm",
+        "software"
+      ],
+      "origin": "independent",
+      "evidence": [
+        {
+          "tool": "pyrapl",
+          "relationship": "planned",
+          "status": "verified",
+          "url": "https://arxiv.org/pdf/2606.10702#page=8",
+          "locator": "§3.6, energy-profiling protocol",
+          "detail": "The registered report specifies pyRAPL for CPU energy and idle measurements in a planned comparison of agent frameworks. The energy measurements are future work in this record.",
+          "checkedOn": "2026-12-15"
+        }
+      ]
+    },
+    {
+      "id": "woirhaye-2026-joule-profiler",
+      "title": "Joule Profiler: A phase-based energy measurement tool",
+      "authors": [
+        "Jérémy Woirhaye",
+        "François Gibier",
+        "Romain Rouvoy"
+      ],
+      "year": 2026,
+      "institutions": [
+        "Inria",
+        "University of Lille"
+      ],
+      "kind": "article",
+      "venue": "Journal of Open Source Software",
+      "doi": "10.21105/joss.10575",
+      "url": "https://joss.theoj.org/papers/10.21105/joss.10575",
+      "domains": [
+        "software"
+      ],
+      "origin": "project",
+      "evidence": [
+        {
+          "tool": "jouleit",
+          "relationship": "derivative",
+          "status": "verified",
+          "url": "https://joss.theoj.org/papers/10.21105/joss.10575.pdf#page=1",
+          "locator": "State of the field and references",
+          "detail": "The authors explicitly credit Jouleit as inspiration for their Rust profiler. The profiler implements its own phase and device measurement logic.",
+          "checkedOn": "2026-12-15"
+        }
+      ],
+      "softwareUrl": "https://github.com/joule-profiler/joule-profiler"
+    },
+    {
+      "id": "woirhaye-2026-maven-builds",
+      "title": "Joule-Profiler: Profiling the Energy Consumption of Build Automation Tools Made Easy",
+      "authors": [
+        "Jérémy Woirhaye",
+        "François Gibier",
+        "Romain Rouvoy"
+      ],
+      "year": 2026,
+      "institutions": [
+        "Inria",
+        "University of Lille",
+        "CNRS",
+        "CRIStAL"
+      ],
+      "kind": "preprint",
+      "venue": "arXiv",
+      "doi": "10.48550/arXiv.2609.31228",
+      "url": "https://arxiv.org/abs/2609.31228",
+      "domains": [
+        "software"
+      ],
+      "origin": "project",
+      "evidence": [
+        {
+          "tool": "jouleit",
+          "relationship": "derivative",
+          "status": "verified",
+          "url": "https://arxiv.org/pdf/2609.31228#page=2",
+          "locator": "Related work and reference 10",
+          "detail": "The paper identifies Jouleit as a predecessor to Joule-Profiler. Its Maven experiments use Joule-Profiler.",
+          "checkedOn": "2026-12-15"
+        }
+      ]
+    }
+  ]
+}
