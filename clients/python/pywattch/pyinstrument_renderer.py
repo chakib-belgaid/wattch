@@ -20,10 +20,14 @@ total multiplied by its share of the root frame's time: a
 ``time_share_estimate``, not a per-function measurement (see
 `pywattch.profiler`).
 
-The renderer is pyinstrument's `ConsoleRenderer` with joules in place of
-seconds, so pyinstrument's options still apply (``--show``, ``--hide``,
-``-p flat``, ``-p time=percent_of_total``, colour, unicode). Wattch options
-go through ``-p``: ``-p socket_path=/path/to/wattch.sock -p interval_ms=10``.
+`JoulesRenderer` is the same output for energy measured elsewhere: it takes
+the joules as arguments and owns no meter. `EnergyProfiler.render_text()`
+uses it.
+
+Both are pyinstrument's `ConsoleRenderer` with joules in place of seconds,
+so pyinstrument's options still apply (``--show``, ``--hide``, ``-p flat``,
+``-p time=percent_of_total``, colour, unicode). Wattch options go through
+``-p``: ``-p socket_path=/path/to/wattch.sock -p interval_ms=10``.
 
 Requires the `profiler` extra: ``pip install pywattch[profiler]``.
 """
@@ -42,49 +46,23 @@ from .meter import EnergyMeter
 from .profiler import ATTRIBUTION_LABEL, summarize_trace
 
 
-class EnergyRenderer(ConsoleRenderer):
-    """pyinstrument console renderer that shows attributed joules per frame."""
+class JoulesRenderer(ConsoleRenderer):
+    """pyinstrument console renderer that prices frames with given joules."""
 
     def __init__(
         self,
-        socket_path: str | None = None,
-        interval_ms: int = 10,
+        total_joules: float = 0.0,
+        energy_by_domain: dict[str, float] | None = None,
         **console_options: Any,
     ) -> None:
         """
-        :param socket_path: Wattch daemon socket; auto-detected when omitted.
-        :param interval_ms: Energy meter sampling interval (see `EnergyMeter`).
+        :param total_joules: Energy measured over the profiled session.
+        :param energy_by_domain: Joules per energy domain, listed in the header.
         :param console_options: Passed to pyinstrument's `ConsoleRenderer`.
         """
         super().__init__(**console_options)
-        self.total_joules = 0.0
-        self.energy_by_domain: dict[str, float] = {}
-        self._measured = False
-        self._meter = EnergyMeter(socket_path=socket_path, interval_ms=interval_ms)
-        self._meter_started_at = time.time()
-        try:
-            self._meter.start(tag="profile")
-        except WattchError as exc:
-            # pyinstrument reports MisconfigurationError as a renderer option
-            # error instead of a traceback.
-            raise ConsoleRenderer.MisconfigurationError(
-                f"cannot start the Wattch energy meter: {exc}"
-            ) from exc
-
-    def render(self, session: Session) -> str:
-        if not self._measured:
-            self._meter.stop()
-            self.total_joules, self.energy_by_domain = summarize_trace(
-                self._meter.get_trace()
-            )
-            self._measured = True
-        if session.start_time < self._meter_started_at:
-            raise WattchError(
-                "this pyinstrument session started before the energy meter, so "
-                "its energy was not measured; create EnergyRenderer before the "
-                "profiler starts (a saved session cannot be priced afterwards)"
-            )
-        return super().render(session)
+        self.total_joules = total_joules
+        self.energy_by_domain: dict[str, float] = dict(energy_by_domain or {})
 
     def render_preamble(self, session: Session) -> str:
         lines = [
@@ -137,3 +115,46 @@ class EnergyRenderer(ConsoleRenderer):
             else ""
         )
         return f"{value_str} {function_str}  {code_position_str}"
+
+
+class EnergyRenderer(JoulesRenderer):
+    """`JoulesRenderer` that measures its own joules with an `EnergyMeter`."""
+
+    def __init__(
+        self,
+        socket_path: str | None = None,
+        interval_ms: int = 10,
+        **console_options: Any,
+    ) -> None:
+        """
+        :param socket_path: Wattch daemon socket; auto-detected when omitted.
+        :param interval_ms: Energy meter sampling interval (see `EnergyMeter`).
+        :param console_options: Passed to pyinstrument's `ConsoleRenderer`.
+        """
+        super().__init__(**console_options)
+        self._measured = False
+        self._meter = EnergyMeter(socket_path=socket_path, interval_ms=interval_ms)
+        self._meter_started_at = time.time()
+        try:
+            self._meter.start(tag="profile")
+        except WattchError as exc:
+            # pyinstrument reports MisconfigurationError as a renderer option
+            # error instead of a traceback.
+            raise ConsoleRenderer.MisconfigurationError(
+                f"cannot start the Wattch energy meter: {exc}"
+            ) from exc
+
+    def render(self, session: Session) -> str:
+        if not self._measured:
+            self._meter.stop()
+            self.total_joules, self.energy_by_domain = summarize_trace(
+                self._meter.get_trace()
+            )
+            self._measured = True
+        if session.start_time < self._meter_started_at:
+            raise WattchError(
+                "this pyinstrument session started before the energy meter, so "
+                "its energy was not measured; create EnergyRenderer before the "
+                "profiler starts (a saved session cannot be priced afterwards)"
+            )
+        return super().render(session)
