@@ -1,62 +1,51 @@
 import type {ReactNode} from 'react';
-import Head from '@docusaurus/Head';
+import clsx from 'clsx';
+import Link from '@docusaurus/Link';
 import useDocusaurusContext from '@docusaurus/useDocusaurusContext';
-import useBaseUrl from '@docusaurus/useBaseUrl';
 import Layout from '@theme/Layout';
-import Hero from '@site/src/components/home/Hero';
-import MissingMetric from '@site/src/components/home/MissingMetric';
-import WorkflowDemo from '@site/src/components/home/WorkflowDemo';
-import ArchitectureMap from '@site/src/components/home/ArchitectureMap';
-import Audiences from '@site/src/components/home/Audiences';
-import AgentLoop from '@site/src/components/home/AgentLoop';
-import Rigor from '@site/src/components/home/Rigor';
-import Heritage from '@site/src/components/home/Heritage';
-import GetStarted from '@site/src/components/home/GetStarted';
-import styles from '@site/src/components/home/home.module.css';
+import Heading from '@theme/Heading';
+import HomepageFeatures from '@site/src/components/HomepageFeatures';
 
-const description =
-  'Open-source infrastructure for measuring, profiling and testing the energy consumption of software and AI workloads: a privileged acquisition daemon, a versioned protocol, replayable raw traces and unprivileged clients.';
+import styles from './index.module.css';
 
-function StructuredData(): ReactNode {
+function HomepageHeader() {
   const {siteConfig} = useDocusaurusContext();
-  const {wattchVersion, repoUrl} = siteConfig.customFields as {wattchVersion: string; repoUrl: string};
-  const pageUrl = `${siteConfig.url}${useBaseUrl('/')}`;
-  const data = {
-    '@context': 'https://schema.org',
-    '@type': 'SoftwareSourceCode',
-    name: 'Wattch',
-    description,
-    url: pageUrl,
-    codeRepository: repoUrl,
-    license: 'https://www.apache.org/licenses/LICENSE-2.0',
-    version: wattchVersion,
-    programmingLanguage: ['Rust', 'Python', 'Java', 'JavaScript', 'Go'],
-    runtimePlatform: ['Linux', 'macOS'],
-    keywords: 'energy measurement, RAPL, NVML, powermetrics, energy profiling, energy regression testing, MCP',
-    author: {'@type': 'Person', name: 'Chakib Belgaid'},
-  };
   return (
-    <Head>
-      <meta property="og:type" content="website" />
-      <script type="application/ld+json">{JSON.stringify(data)}</script>
-    </Head>
+    <header className={clsx('hero hero--primary', styles.heroBanner)}>
+      <div className="container">
+        <Heading as="h1" className="hero__title">
+          {siteConfig.title}
+        </Heading>
+        <p className="hero__subtitle">{siteConfig.tagline}</p>
+        <div className={styles.buttons}>
+          <Link
+            className="button button--secondary button--lg"
+            to="/docs/getting-started/quick-start">
+            Quick start
+          </Link>
+          <Link
+            className={clsx("button button--outline button--lg", styles.heroOutline)}
+            to="/docs/intro">
+            What is Wattch?
+          </Link>
+        </div>
+      </div>
+    </header>
   );
 }
 
 export default function Home(): ReactNode {
   return (
-    <Layout title="Make energy a first-class software metric" description={description}>
-      <StructuredData />
-      <main className={styles.home}>
-        <Hero />
-        <MissingMetric />
-        <WorkflowDemo />
-        <ArchitectureMap />
-        <Audiences />
-        <AgentLoop />
-        <Rigor />
-        <Heritage />
-        <GetStarted />
+    <Layout
+      title="Energy measurement for software and AI workloads"
+      description="Wattch reads hardware energy counters through a small privileged daemon and streams raw, timestamped samples to unprivileged tools.">
+      <HomepageHeader />
+      <main>
+        <div className={styles.question}>
+          <p>Wattch is built around one question:</p>
+          <pre>What did this software version cause the system to do?</pre>
+        </div>
+        <HomepageFeatures />
       </main>
     </Layout>
   );

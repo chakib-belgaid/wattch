@@ -16,10 +16,7 @@
     "write-heading-ids": "docusaurus write-heading-ids",
     "typecheck": "tsc",
     "research:bibliography": "node research-impact/bibliography.mjs",
-    "research:test": "node --test research-impact/bibliography.test.mjs research-impact/summary.test.mjs",
-    "home:hero-trace": "node home-data/build-hero-trace.mjs",
-    "home:measure-run": "node home-data/extract-run.mjs",
-    "home:social-card": "node home-data/render-social-card.mjs"
+    "research:test": "node --test research-impact/bibliography.test.mjs"
   },
   "dependencies": {
     "@docusaurus/core": "3.10.2",
