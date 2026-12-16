@@ -22,6 +22,20 @@ How versions work:
 - **Before 1.0, a minor release may break things.** Breaking changes are
   listed under **Changed** and start with **Breaking:**.
 
+## Unreleased
+
+### Added
+
+- Website: the navigation bar shows the current release number, linked to
+  this changelog.
+
+### Changed
+
+- Website: the homepage architecture map follows the 0.6 data flow. The
+  unprivileged side is split into **Clients**, which read samples over the
+  protocol, and **Results and tools**, which take the energy record after
+  the run.
+
 ## 0.6.2 — 2026-12-16
 
 Protocol 0.4.0 (unchanged). Version 0.6.1 was skipped: its tag pointed at a

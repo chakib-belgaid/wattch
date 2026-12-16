@@ -9,7 +9,7 @@ interface ArchNode {
   id: string;
   label: string;
   code?: string;
-  column: 'sources' | 'privileged' | 'spine' | 'consumers';
+  column: 'sources' | 'privileged' | 'spine' | 'clients' | 'results';
   runsAs: string;
   status: Status;
   statusNote?: string;
@@ -73,55 +73,55 @@ const nodes: ArchNode[] = [
     to: '/docs/concepts/run-artifacts', links: ['protocol', 'cli', 'mcp'],
   },
   {
-    id: 'cli', label: 'CLI', code: 'wattch', column: 'consumers', runsAs: 'your user', status: 'implemented',
+    id: 'cli', label: 'CLI', code: 'wattch', column: 'clients', runsAs: 'your user', status: 'implemented',
     detail: <><code>sources</code>, <code>capture</code>, <code>run</code>, <code>inspect</code> and <code>validate</code>: record artifacts, wrap commands with lifecycle events, replay and check them offline.</>,
     to: '/docs/reference/cli', links: ['protocol', 'traces', 'mcp'],
   },
   {
-    id: 'pywattch', label: 'Python client', code: 'pywattch', column: 'consumers', runsAs: 'your user', status: 'implemented',
+    id: 'pywattch', label: 'Python client', code: 'pywattch', column: 'clients', runsAs: 'your user', status: 'implemented',
     detail: <>Protocol client and a pyJoules-style <code>EnergyMeter</code>, decorator and context manager. Computes joules client-side and never double-counts nested domains.</>,
     to: '/docs/guides/python-client', links: ['protocol', 'profiler', 'energytests', 'impact', 'record'],
   },
   {
-    id: 'record', label: 'Energy record', code: 'EnergyRecord', column: 'consumers', runsAs: 'your user', status: 'implemented',
-    statusNote: 'Produced by the Python meter. The impact estimator and the Java, JavaScript and Go clients do not emit it yet.',
-    detail: <>One result as versioned JSON: joules for one boundary, measured or estimated, its uncertainty and validity verdict, and every conversion made from it. A CPU package and a GPU give two records, and nothing sums them.</>,
-    to: '/docs/decisions/0006-energy-record-and-optional-stages', links: ['pywattch', 'convert'],
-  },
-  {
-    id: 'convert', label: 'Converters', code: 'wattch-convert', column: 'consumers', runsAs: 'your user', status: 'implemented',
-    statusNote: 'Optional. The Electricity Maps plugin is tested against recorded responses only, not the live API.',
-    detail: <>Turn a record into kWh or a carbon estimate after the run. Each conversion lists its factors, sources, licences and what the number does not claim, and it cannot change the value or the verdict it converts.</>,
-    to: '/docs/guides/converting-energy', links: ['record'],
-  },
-  {
-    id: 'clients', label: 'Java, JavaScript, Go', code: 'wattch-client', column: 'consumers', runsAs: 'your user', status: 'implemented',
+    id: 'clients', label: 'Java, JavaScript, Go', code: 'wattch-client', column: 'clients', runsAs: 'your user', status: 'implemented',
     detail: <>Ports of the pywattch core with no runtime dependencies: protocol client, meter, handlers and helpers that measure a function or block.</>,
     to: '/docs/guides/other-clients', links: ['protocol'],
   },
   {
-    id: 'profiler', label: 'Energy profiler', code: 'EnergyRenderer', column: 'consumers', runsAs: 'your user', status: 'implemented',
-    detail: <>pyinstrument plus an <code>EnergyMeter</code> over the same interval. Its command line and the <code>EnergyProfiler</code> API print the same call tree in joules, spread by time share and labelled as an estimate.</>,
-    to: '/docs/guides/profiler', links: ['pywattch'],
-  },
-  {
-    id: 'energytests', label: 'Energy regression tests', code: '@energy_test', column: 'consumers', runsAs: 'your user', status: 'implemented',
-    detail: <>Joule budgets, repeats and median selection, a JSON report and a non-zero exit code for CI.</>,
-    to: '/docs/energy-tests', links: ['pywattch', 'vscode'],
-  },
-  {
-    id: 'impact', label: 'Impact estimator', code: 'wattch-impact', column: 'consumers', runsAs: 'your user', status: 'alpha',
+    id: 'impact', label: 'Impact estimator', code: 'wattch-impact', column: 'clients', runsAs: 'your user', status: 'alpha',
     statusNote: 'No validation results in this repository; every record carries a validity verdict and reasons.',
     detail: <>Counterfactual whole-package impact of one command, with two estimates, uncertainty and explicit abstention.</>,
     to: '/docs/guides/impact-estimator', links: ['pywattch', 'vscode'],
   },
   {
-    id: 'vscode', label: 'VS Code integration', code: 'Wattch Energy & Impact', column: 'consumers', runsAs: 'your user', status: 'implemented',
+    id: 'record', label: 'Energy record', code: 'EnergyRecord', column: 'results', runsAs: 'your user', status: 'implemented',
+    statusNote: 'Produced by the Python meter. The impact estimator and the Java, JavaScript and Go clients do not emit it yet.',
+    detail: <>One result as versioned JSON: joules for one boundary, measured or estimated, its uncertainty and validity verdict, and every conversion made from it. A CPU package and a GPU give two records, and nothing sums them.</>,
+    to: '/docs/decisions/0006-energy-record-and-optional-stages', links: ['pywattch', 'convert'],
+  },
+  {
+    id: 'convert', label: 'Converters', code: 'wattch-convert', column: 'results', runsAs: 'your user', status: 'implemented',
+    statusNote: 'Optional. The Electricity Maps plugin is tested against recorded responses only, not the live API.',
+    detail: <>Turn a record into kWh or a carbon estimate after the run. Each conversion lists its factors, sources, licences and what the number does not claim, and it cannot change the value or the verdict it converts.</>,
+    to: '/docs/guides/converting-energy', links: ['record'],
+  },
+  {
+    id: 'profiler', label: 'Energy profiler', code: 'EnergyRenderer', column: 'results', runsAs: 'your user', status: 'implemented',
+    detail: <>pyinstrument plus an <code>EnergyMeter</code> over the same interval. Its command line and the <code>EnergyProfiler</code> API print the same call tree in joules, spread by time share and labelled as an estimate.</>,
+    to: '/docs/guides/profiler', links: ['pywattch'],
+  },
+  {
+    id: 'energytests', label: 'Energy regression tests', code: '@energy_test', column: 'results', runsAs: 'your user', status: 'implemented',
+    detail: <>Joule budgets, repeats and median selection, a JSON report and a non-zero exit code for CI.</>,
+    to: '/docs/energy-tests', links: ['pywattch', 'vscode'],
+  },
+  {
+    id: 'vscode', label: 'VS Code integration', code: 'Wattch Energy & Impact', column: 'results', runsAs: 'your user', status: 'implemented',
     detail: <>Discovers and runs energy tests and impact commands through the Python client and renders their JSON reports.</>,
     to: '/docs/guides/vscode-extension', links: ['energytests', 'impact'],
   },
   {
-    id: 'mcp', label: 'MCP server', code: 'wattch-mcp', column: 'consumers', runsAs: 'your user', status: 'implemented',
+    id: 'mcp', label: 'MCP server', code: 'wattch-mcp', column: 'results', runsAs: 'your user', status: 'implemented',
     detail: <>A narrow stdio adapter for coding agents: list sources, start and stop captures, inspect and validate artifacts. It never accepts a command to execute.</>,
     to: '/docs/mcp', links: ['protocol', 'traces', 'cli'],
   },
@@ -139,7 +139,8 @@ const columns: {key: ArchNode['column']; title: string; note: string}[] = [
   {key: 'sources', title: 'Measurement sources', note: 'hardware and kernel interfaces'},
   {key: 'privileged', title: 'Acquisition', note: 'one small daemon holds the privilege'},
   {key: 'spine', title: 'Protocol and evidence', note: 'the stable boundary'},
-  {key: 'consumers', title: 'Interpretation', note: 'clients, tools and agents'},
+  {key: 'clients', title: 'Clients', note: 'read samples over the protocol'},
+  {key: 'results', title: 'Results and tools', note: 'records, conversions, editors, agents'},
 ];
 
 export default function ArchitectureMap(): ReactNode {
