@@ -22,10 +22,10 @@ version check ──┬── binaries (linux x86_64 and aarch64, each for glibc
                 ├── Go module (gofmt, go vet, go test)
                 └── crates dry run (cargo publish --workspace --dry-run)
                          │
-                 GitHub Release (all files + SHA256SUMS) ── testbed disk image
-                         │                                 (built from the linux
-                         │                                 x86_64 binaries, attached
-                         │                                 when ready)
+                 GitHub Release, as a draft ── testbed disk image (built from
+                 (all files + SHA256SUMS)       the linux x86_64 binaries,
+                         │                      attached when ready), then the
+                         │                      draft is published
                          │
    ┌──────────┬──────────┼──────────┬──────────────┬─────────────────┐
 crates.io    PyPI       npm    Maven Central   Go module tag   VS Code Marketplace
@@ -42,8 +42,14 @@ crates.io    PyPI       npm    Maven Central   Go module tag   VS Code Marketpla
   [nFPM](https://nfpm.goreleaser.com) and Docker.
 - Nothing is published until **all** builds pass. The testbed image is the
   exception: it takes about 20 minutes and depends on the Ubuntu mirror, so
-  it is attached to the GitHub Release afterwards and never blocks it. If it
-  fails, re-run its jobs from the run page.
+  it never blocks a release.
+- The GitHub Release is created as a **draft** and published about 20 minutes
+  later, once the testbed image is attached or its build has failed. This
+  repository's releases are immutable: no file can be added to a published
+  release. If the image failed, that version ships without it; the image is
+  still on the run page as the `testbed-image` artifact.
+- The registries publish as soon as the draft exists, so a package can be on
+  crates.io a few minutes before the release page is public.
 - The registry jobs are independent. If one fails or has no
   credentials, the others still publish.
 - A tag with a `-` (`v0.6.0-rc.1`) is marked as a pre-release on GitHub and
