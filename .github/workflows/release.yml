@@ -239,19 +239,23 @@ jobs:
         run: |
           sha256sum -- * > SHA256SUMS
           cat SHA256SUMS
-      - name: Create release
+      # A draft, because this repository's releases are immutable: once a
+      # release is published, no file can be added to it. publish-release makes
+      # it public after the testbed image has been attached.
+      - name: Create a draft release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
           PRERELEASE: ${{ needs.version.outputs.prerelease }}
         run: |
-          flags=(--repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes --title "Wattch $TAG")
+          flags=(--repo "$GITHUB_REPOSITORY" --draft --verify-tag --generate-notes --title "Wattch $TAG")
           if [[ "$PRERELEASE" == "true" ]]; then flags+=(--prerelease); fi
           gh release create "$TAG" "${flags[@]}" dist/*
 
   # Bootable testbed disk image with this release's Linux x86_64 binaries.
   # Kept off the GitHub Release's critical path (an Ubuntu mirror outage must
-  # not block a release): publish-testbed attaches it once both are done.
+  # not block a release): publish-testbed attaches it to the draft, and
+  # publish-release goes ahead whether or not that worked.
   testbed:
     needs: [version, binaries]
     uses: ./.github/workflows/testbed-image.yml
@@ -274,6 +278,21 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: gh release upload "$TAG" testbed/* --repo "$GITHUB_REPOSITORY" --clobber
+
+  # Makes the draft public. It waits for the testbed image but does not need
+  # it: if that build or upload failed, the release is published without it.
+  publish-release:
+    name: Publish the GitHub Release
+    if: ${{ !cancelled() && github.ref_type == 'tag' && needs.github-release.result == 'success' }}
+    needs: [github-release, publish-testbed]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false
 
   # Resumable: skips versions already on crates.io and waits out the
   # new-crate rate limit. See publish-crates.yml.
@@ -372,7 +391,9 @@ jobs:
           if [[ -n "$NPM_TOKEN" ]]; then export NODE_AUTH_TOKEN="$NPM_TOKEN"; fi
           flags=(--access public --provenance)
           if [[ "$PRERELEASE" == "true" ]]; then flags+=(--tag next); fi
-          npx --yes npm@11.21.3 publish "dist/wattch-client-$VERSION.tgz" "${flags[@]}"
+          # The leading ./ matters: npm reads a bare "dist/name.tgz" as the
+          # GitHub repository dist/name.tgz and tries to clone it.
+          npx --yes npm@11.21.3 publish "./dist/wattch-client-$VERSION.tgz" "${flags[@]}"
 
   publish-maven:
     name: Publish to Maven Central
