@@ -33,7 +33,7 @@ page.
 Debian and Ubuntu:
 
 ```bash
-VERSION=0.6.0
+VERSION=0.6.2
 curl -LO "https://github.com/chakib-belgaid/wattch/releases/download/v$VERSION/wattch_$VERSION-1_amd64.deb"
 sudo apt install "./wattch_$VERSION-1_amd64.deb"
 ```
@@ -41,7 +41,7 @@ sudo apt install "./wattch_$VERSION-1_amd64.deb"
 Fedora:
 
 ```bash
-VERSION=0.6.0
+VERSION=0.6.2
 curl -LO "https://github.com/chakib-belgaid/wattch/releases/download/v$VERSION/wattch-$VERSION-1.x86_64.rpm"
 sudo dnf install "./wattch-$VERSION-1.x86_64.rpm"
 ```
@@ -49,7 +49,7 @@ sudo dnf install "./wattch-$VERSION-1.x86_64.rpm"
 Alpine, as root:
 
 ```bash
-VERSION=0.6.0
+VERSION=0.6.2
 wget "https://github.com/chakib-belgaid/wattch/releases/download/v$VERSION/wattch_$VERSION-r1_x86_64.apk"
 apk add --allow-untrusted "./wattch_$VERSION-r1_x86_64.apk"
 ```
@@ -82,7 +82,7 @@ Release archives exist for `x86_64-unknown-linux-gnu`,
 units in `systemd/`. Verify downloads against `SHA256SUMS` on the same page.
 
 ```bash
-VERSION=0.6.0
+VERSION=0.6.2
 TARGET=x86_64-unknown-linux-gnu
 curl -LO "https://github.com/chakib-belgaid/wattch/releases/download/v$VERSION/wattch-$VERSION-$TARGET.tar.gz"
 tar -xzf "wattch-$VERSION-$TARGET.tar.gz"

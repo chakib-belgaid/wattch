@@ -1,6 +1,6 @@
 {
   "name": "wattch-client",
-  "version": "0.6.0",
+  "version": "0.6.2",
   "description": "Node.js client for Wattch energy-measurement daemons: protocol v0.4 client, pyJoules-style meter, measureEnergy and withEnergyContext.",
   "license": "Apache-2.0",
   "repository": {
