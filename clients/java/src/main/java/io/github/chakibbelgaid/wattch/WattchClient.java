@@ -50,7 +50,7 @@ public final class WattchClient implements AutoCloseable {
     /** Live protocol version; the daemon must share its major.minor. */
     public static final String PROTOCOL_VERSION = "0.4.0";
     /** Version sent in HelloRequest.client_version. */
-    public static final String CLIENT_VERSION = "0.6.0";
+    public static final String CLIENT_VERSION = "0.6.2";
     public static final String DEFAULT_CLIENT_NAME = "jwattch";
     /** Root-owned runtime socket, the highest-priority discovery candidate. */
     public static final Path RUN_WATTCH_SOCKET = Path.of("/run/wattch/wattch-powerd.sock");

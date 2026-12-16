@@ -22,13 +22,28 @@ How versions work:
 - **Before 1.0, a minor release may break things.** Breaking changes are
   listed under **Changed** and start with **Breaking:**.
 
-## Unreleased
+## 0.6.2 — 2026-12-16
+
+Protocol 0.4.0 (unchanged). Version 0.6.1 was skipped: its tag pointed at a
+commit whose packages still said 0.6.0, so the version check stopped the run
+and nothing was published under it.
+[Release](https://github.com/chakib-belgaid/wattch/releases/tag/v0.6.2) ·
+[Diff](https://github.com/chakib-belgaid/wattch/compare/v0.6.0...v0.6.2)
 
 ### Added
 
 - This changelog, linked from the navigation bar and from the release number
   on the homepage.
 - ADR 0005 (NVIDIA NVML backend) in the **Design records** sidebar.
+
+### Fixed
+
+- Releases now include the bootable testbed image. The repository uses
+  immutable releases, which refuse new files once published, so the release
+  is created as a draft, the image is attached, and only then is it
+  published. The 0.6.0 release has no testbed image.
+- Publishing to npm: the tarball path is passed as `./dist/...`, so npm no
+  longer reads it as a GitHub repository name.
 
 ## 0.6.0 — 2026-12-16
 
