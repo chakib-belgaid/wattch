@@ -24,7 +24,7 @@ website/               the Docusaurus app
   sidebars.ts          navigation order
   src/pages/index.tsx  landing page
   src/css/custom.css   theme colours
-.github/workflows/docs-test.yml     build check on pull requests
+.github/workflows/ci.yml            build check on pull requests (docs job)
 .github/workflows/docs-deploy.yml   build and deploy on main
 ```
 
@@ -99,12 +99,13 @@ The index is built at build time, so it works only on the production build
 
 ## Publishing
 
-Two workflows, kept separate as the
+The check and the deployment are kept apart, as the
 [Docusaurus deployment guide](https://docusaurus.io/docs/deployment#triggering-deployment-with-github-actions)
 recommends, so pull-request checks never show a skipped deploy job:
 
-- **`docs-test.yml`, pull requests** touching `docs/` or `website/`:
-  `npm ci`, `npm run typecheck`, `npm run build`. Nothing is published.
+- **The `docs` job of `ci.yml`, pull requests** touching `docs/` or
+  `website/`: `npm ci`, `npm run typecheck`, `npm run research:test`,
+  `npm run build`. Nothing is published.
 - **`docs-deploy.yml`, push to `main`** touching `docs/` or `website/` (or a
   manual run from the Actions tab): the same build, then the official
   `actions/upload-pages-artifact` and `actions/deploy-pages` actions publish

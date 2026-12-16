@@ -2,9 +2,9 @@ name: Deploy docs to GitHub Pages
 
 # Builds the Docusaurus site in website/ from the Markdown in docs/ and
 # publishes it to GitHub Pages. Requires Settings > Pages > Source:
-# "GitHub Actions". Pull requests are checked by docs-test.yml instead
-# (separate workflows, as the Docusaurus deployment guide recommends, so
-# PR checks never show a skipped deploy job).
+# "GitHub Actions". Pull requests are checked by the `docs` job of ci.yml
+# instead (kept apart from this workflow, as the Docusaurus deployment guide
+# recommends, so PR checks never show a skipped deploy job).
 
 on:
   push:

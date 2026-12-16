@@ -30,7 +30,8 @@ crates.io    PyPI       npm    Maven Central   Go module tag   VS Code Marketpla
 ```
 
 - The **version check** fails the run unless the tag and every version string
-  agree (list below).
+  agree (list below). It is `.github/scripts/check-versions.py`, and CI runs
+  the same script on every pull request, so a partial bump fails there first.
 - Nothing is published until **all** builds pass. The testbed image is the
   exception: it takes about 20 minutes and depends on the Ubuntu mirror, so
   it is attached to the GitHub Release afterwards and never blocks it. If it
@@ -52,7 +53,8 @@ crates.io    PyPI       npm    Maven Central   Go module tag   VS Code Marketpla
    clients/python/pyproject.toml             [project] version
    clients/python/pywattch/__init__.py       __version__
    clients/python/pywattch/client.py         __version__
-   editors/vscode-energy-tests/package.json  "version"
+   editors/vscode-energy-tests/package.json  "version" (and package-lock.json,
+                                              as for the JavaScript client)
    clients/java/pom.xml                      <version>
    clients/java/.../WattchClient.java        CLIENT_VERSION
    clients/javascript/package.json           "version" (npm version X.Y.Z

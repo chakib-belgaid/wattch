@@ -48,24 +48,47 @@ clients/python/.venv/bin/python -m pytest clients/python/tests
 cd editors/vscode-energy-tests && npm run build && npm test
 ```
 
-CI is split so a pull request only runs the suites its changes can break.
-Every push to `main` runs all of them.
+One workflow, `.github/workflows/ci.yml`, holds every check. Its first job
+reads the list of changed files and starts only the suites that change can
+break. A push to `main` is filtered the same way. A manual run (Actions, CI,
+Run workflow) runs every suite.
 
-- `ci.yml`: the Rust workspace (format, clippy, tests, packaging), on every
-  pull request except ones that only touch `docs/`, `website/`, `clients/` or
-  `editors/`.
-- `client-python.yml`, `client-java.yml`, `client-javascript.yml`,
-  `client-go.yml`: each client, on pull requests that change that client or
-  `wattch-testd` and the crates and scenarios it uses. Each job builds
-  `wattch-testd` first so the integration tests run against a real daemon
-  instead of skipping.
-- `vscode-extension.yml`: the extension, on pull requests that change it.
-- `macos.yml`: `cargo check` on macOS, only on `main` and by hand (Actions,
-  macOS, Run workflow), because macOS runners are slow to start on pull
-  requests.
+| Change | Suites that run |
+| --- | --- |
+| `README.md`, `AGENTS.md`, `LICENSE`, `justfile` | none |
+| `docs/`, `website/` | docs build |
+| `crates/wattch-cli`, `wattch-mcp`, `wattch-powerd`, `proto/` | Rust |
+| `crates/wattch-core`, `-protocol`, `-daemon`, `-testd`, `examples/scenarios/`, `Cargo.toml`, `Cargo.lock` | Rust and the four clients |
+| `clients/python/` | Python client and converter plugins |
+| `plugins/python/` | converter plugins |
+| `clients/go/`, `clients/java/`, `clients/javascript/` | that client |
+| `editors/` | VS Code extension |
+| `.github/` | workflow lint; `ci.yml` itself runs every suite |
+| `packaging/testbed/`, `packaging/wattch-powerd.*` | testbed image (pull requests only) |
 
-Two separate workflows check and publish this documentation site (see
-[Documentation site](./docs-site.md#publishing)).
+The table above is a summary. The rules themselves are in
+`.github/scripts/changed-areas.sh`, the only place that maps paths to suites.
+Pipe paths into it to see what a change would run:
+
+```bash
+git diff --name-only --no-renames main... | .github/scripts/changed-areas.sh
+```
+
+Three things run whatever changed, or need a note:
+
+- **Versions agree** always runs. It fails when the packages do not all carry
+  the same version, so a partial bump is caught on the pull request.
+- **`wattch-testd` is built once** and handed to the client jobs, so their
+  integration tests run against a real daemon instead of skipping.
+- **Rust on macOS** (`cargo check`) runs after merge and on a manual run, not
+  on pull requests, because macOS runners are slow to start.
+
+`CI result` fails when any suite that ran failed and passes when suites were
+skipped. It is the check to require if `main` gets branch protection.
+
+`docs-deploy.yml` publishes this documentation site (see
+[Documentation site](./docs-site.md#publishing)) and `release.yml` builds and
+publishes a tag (see [Releasing](./releasing.md)).
 
 ## Design rules
 

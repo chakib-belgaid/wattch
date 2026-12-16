@@ -129,7 +129,7 @@ The tests in `test/` use `node:test`, have no VS Code dependency, and mock `chil
 - whether `--socket` is passed (`runner.test.ts`);
 - impact record, compare and status parsing, HTML escaping, the exact CLI flags sent, and how failed workloads are displayed (`impact.test.ts`).
 
-CI (`vscode-extension.yml`) runs `npm ci` and `npm test` on Node 22. `just test-ext` runs `npm test` locally.
+CI (the `vscode` job of `ci.yml`) runs `npm ci` and `npm test` on Node 22. `just test-ext` runs `npm test` locally.
 
 :::note
 Numbers from the synthetic backend are plausible but fake. They are good for checking the UI and wiring, and meaningless for claims. Energy-test boundaries are quantized to the sampling interval. See [Energy tests](../energy-tests.md) for the measurement semantics and [Impact estimator](./impact-estimator.md) for what an impact record does and does not claim.
