@@ -175,6 +175,11 @@ test(core): validate source descriptor invariants
 docs: define protocol v0 invariants
 ```
 
+If a change is visible to users (a feature, a fix, a changed default, a
+protocol bump), add one line for it under **Unreleased** in
+[`docs/changelog.md`](../changelog.md), in the same pull request. Say what
+changed for the user, not how the code changed.
+
 ## Documentation
 
 Documentation lives in `docs/` and is published by this site. See

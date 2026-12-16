@@ -84,6 +84,11 @@ const sidebars: SidebarsConfig = {
         },
         {
           type: 'doc',
+          id: 'decisions/0005-nvidia-nvml-backend',
+          label: '0005 — NVIDIA NVML backend',
+        },
+        {
+          type: 'doc',
           id: 'decisions/0006-energy-record-and-optional-stages',
           label: '0006 — Energy record and optional stages',
         },
@@ -117,6 +122,7 @@ const sidebars: SidebarsConfig = {
       label: 'Development',
       items: ['development/contributing', 'development/releasing', 'development/docs-site'],
     },
+    'changelog',
   ],
 };
 

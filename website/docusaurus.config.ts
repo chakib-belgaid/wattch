@@ -148,7 +148,7 @@ const config: Config = {
       items: [
         {
           to: '/docs/intro',
-          activeBaseRegex: '/docs/(?!reference/cli$|protocol-v0$|decisions(/|$))',
+          activeBaseRegex: '/docs/(?!reference/cli$|protocol-v0$|decisions(/|$)|changelog$)',
           position: 'left',
           label: 'Docs',
         },
@@ -169,6 +169,12 @@ const config: Config = {
           activeBaseRegex: '/docs/decisions(/|$)',
           position: 'left',
           label: 'Decisions',
+        },
+        {
+          to: '/docs/changelog',
+          activeBaseRegex: '/docs/changelog$',
+          position: 'left',
+          label: 'Changelog',
         },
         {
           to: '/research-impact',
@@ -206,6 +212,7 @@ const config: Config = {
         {
           title: 'Project',
           items: [
+            {label: 'Changelog', to: '/docs/changelog'},
             {label: 'Research Impact', to: '/research-impact'},
             {label: 'GitHub', href: repoUrl},
             {label: 'Issues', href: `${repoUrl}/issues`},

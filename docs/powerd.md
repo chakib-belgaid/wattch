@@ -469,6 +469,11 @@ Two units are provided in `packaging/`. The recommended deployment is
 socket activation: systemd owns the socket file (path, mode, group) and
 starts the daemon on demand.
 
+The `.deb` and `.rpm` [system packages](getting-started/installation.md#linux-system-package)
+install both units in `/usr/lib/systemd/system` and enable the socket for
+you; the `.apk` installs an OpenRC service instead. The commands below are
+for a source build or a release archive.
+
 ```bash
 sudo install -m 755 target/release/wattch-powerd /usr/local/bin/
 sudo install -m 644 packaging/wattch-powerd.socket /etc/systemd/system/
@@ -483,6 +488,11 @@ Passing `--socket` while an activated fd is present is a startup error
 (conflicting intent is never silently resolved). Without the socket unit,
 the daemon self-binds exactly as before; peer authentication applies
 identically on both paths.
+
+On hosts without `/sys/class/powercap` (virtual machines, containers) the
+service still starts the daemon, so the daemon's own error says what is
+missing. Before 0.6.0 systemd stopped the unit first with
+`status=226/NAMESPACE`.
 
 To try activation without installing units:
 
