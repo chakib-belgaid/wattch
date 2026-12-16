@@ -254,11 +254,59 @@ The [design spec of 2026-12-02](https://github.com/chakib-belgaid/wattch/blob/ma
 | Launcher that starts the program in a cgroup | Implemented inside `ImpactRunner` |
 | Estimator daemon (`wattch-impactd`) serving records on its own socket | **Not built.** `wattch-impact` is a one-shot client of `wattch-powerd` |
 | Rust port, 1 s sampling, provisional time series, "layer used", measured observer cost in each record | Not built. Linux runs use milestone-only capture instead of sampling |
-| Validation in wattch-lab | Not in this repository |
+| Validation in wattch-lab | Not in this repository. The [null validation harness](#null-validation-harness) is here, its results are not |
 
 ### Deterministic causal scenarios
 
 [`examples/scenarios/causal_*.json`](https://github.com/chakib-belgaid/wattch/tree/main/examples/scenarios) are `wattch-testd` scenarios with known truth. They cover the pitfalls an impact estimate has to survive: additive effects (`causal_additive_null`), a ranking that reverses under interference (`causal_interference_reversal`), a low-priority run that saves energy only while it avoids a higher frequency state (`causal_low_priority_dvfs`), thermal carryover from fixed ordering (`causal_carryover_confounding`), and launch timing against background phases (`causal_treatment_timing_confounding`). Rust tests in `crates/wattch-testd/tests/scenario_fixtures.rs` check them against truth files. `pywattch.impact` does not use them yet: its tests use an in-process fake daemon and synthetic calibration curves. See [Deterministic testing](./deterministic-testing.md).
+
+## Null validation harness
+
+`pywattch.impact.validation` scores the estimator on trials whose true answer is known to be zero. It produces no validation result by itself: you run it on a bare-metal host with a real energy source, and it tells you how the estimator behaves there.
+
+| Trial | What runs | Truth |
+| --- | --- | --- |
+| null | `sleep` as the target, under one background condition | impact = 0 W |
+| A/A | `wattch-impact compare` with the same busy loop in both arms | delta = 0 W |
+
+A no-op target has zero impact whatever the background does, so the background conditions test the baseline and the verdict, not the target:
+
+| Condition | Background load | What it exposes |
+| --- | --- | --- |
+| `idle` | none | noise floor and bias |
+| `steady` | workers running before, during and after the run | the same, at a higher operating point |
+| `step` | workers start mid-target and stay | a pre/post gap; the record should not be `VALID` with a tight uncertainty |
+| `pulse` | workers start and stop inside the target window | a change neither anchor sees; `level` cannot detect it |
+
+`idle` and `steady` are the default. Workers are the calibration workers (`--bg-workers`, `--bg-wake-hz`, `--bg-duty`), so keep them inside the calibrated range. Trials run in a seeded random order (`--seed`) so that time does not track the condition.
+
+```bash
+wattch-impact calibrate --format text
+python -m pywattch.impact.validation run --out runs/null-baseline
+python -m pywattch.impact.validation summary runs/null-baseline/trials.jsonl
+python -m pywattch.impact.validation replay runs/null-baseline/trials.jsonl
+```
+
+With the defaults (30 null trials per condition, 5 A/A trials per condition of 2 ABBA blocks each) a campaign takes about 25 minutes. `run` writes two files:
+
+- `trials.jsonl`: a header line (seed, configuration, estimator version, model digest, host), then one line per trial with the record, the background phases with the offset at which each one really started, and for null trials the raw `RunObservation`.
+- `summary.json`: the scores below, also printed as text.
+
+For each condition and each estimate (`level`, `drift_adjusted`):
+
+| Score | Meaning |
+| --- | --- |
+| `median_error_w` | bias: median of impact minus truth |
+| `p95_abs_error_w` | size of the worst ordinary error |
+| `coverage_1u`, `coverage_2u` | share of trials whose error is within one and two `uncertainty_w` |
+| `valid_miss_2u` | `VALID` records whose error exceeds two `uncertainty_w`: confident and wrong |
+| `validity`, `reasons` | verdict counts and reason counts, per condition |
+
+`INVALID` records and failed targets are counted but not scored. The estimator does not say what probability `uncertainty_w` stands for, so the harness reports coverage and sets no pass threshold. A/A trials report the median and largest delta, and how many trials had every pair pointing the same way (`unanimous_pair_trials`), which a reader would take for a real effect.
+
+`replay` re-estimates every logged null trial from its raw observation with the estimator and model you have now. This is how two estimators are compared on the same measurements: freeze one `trials.jsonl`, then replay it after each change. A/A trials are not replayed, because `compare` logs its report and not the observations behind it.
+
+What the harness does not cover: a target with non-zero impact has no known truth here, so DVFS effects, displaced background work and the `causal_*.json` scenarios are out of its scope.
 
 ## Agent skill
 
