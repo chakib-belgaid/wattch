@@ -216,6 +216,11 @@ clients/python/pywattch/convert, plugins/python
   Converter interface, the wattch-convert command, and converter plugins.
   Reporting layer only. Never called from a daemon.
 
+packaging
+  systemd units, the OpenRC script, and the .deb/.rpm/.apk system package
+  (nfpm.yaml, build-packages.sh, test-packages.sh). The package grants access
+  to nobody: the daemon socket stays root-only until an administrator opens it.
+
 proto/wattch/v0/wattch.proto
   Canonical schema draft for protocol semantics.
   Do not make incompatible changes casually.

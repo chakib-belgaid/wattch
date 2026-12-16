@@ -63,7 +63,8 @@ Every tagged release ships all of these at the same version. Pick what you need:
 
 | What | Get it from | Command |
 | --- | --- | --- |
-| Daemons + CLI (`wattch-powerd`, `wattch`, `wattch-testd`, `wattch-mcp`) | [GitHub Releases](https://github.com/chakib-belgaid/wattch/releases/latest) | see below |
+| Daemons + CLI (`wattch-powerd`, `wattch`, `wattch-testd`, `wattch-mcp`) as a Linux system package | `.deb`, `.rpm` or `.apk` on [GitHub Releases](https://github.com/chakib-belgaid/wattch/releases/latest) | `sudo apt install ./wattch_<version>-1_amd64.deb`, see [installation](docs/getting-started/installation.md#linux-system-package) |
+| Same binaries, as an archive | [GitHub Releases](https://github.com/chakib-belgaid/wattch/releases/latest) | see below |
 | Same binaries, built locally | [crates.io](https://crates.io/crates/wattch-cli) | `cargo install wattch-cli wattch-powerd wattch-testd wattch-mcp` |
 | Python client, profiler, energy tests, `wattch-impact` | [PyPI](https://pypi.org/project/pywattch/) | `pip install pywattch` |
 | Java client | [Maven Central](https://central.sonatype.com/artifact/io.github.chakib-belgaid/wattch-client) | `io.github.chakib-belgaid:wattch-client` |
@@ -72,7 +73,7 @@ Every tagged release ships all of these at the same version. Pick what you need:
 | VSCode "Energy & Impact" extension | VS Code Marketplace / Open VSX, or the `.vsix` on the release page | `code --install-extension wattch-energy-tests-<version>.vsix` |
 | Bootable testbed: Ubuntu 24.04 with `wattch-powerd` running (amd64) | `wattch-testbed-<version>-amd64.img.xz` on the release page | write it to a USB stick, see [the testbed guide](docs/guides/testbed-image.md) |
 
-Release archives exist for `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu` (glibc 2.35+) and `aarch64-apple-darwin`. Each holds `bin/`, `LICENSE`, and on Linux the systemd units. `SHA256SUMS` covers every file on the release page.
+Release archives exist for `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu` (glibc 2.35+), `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl` (static, no NVIDIA GPU backend) and `aarch64-apple-darwin`. Each holds `bin/`, `LICENSE`, and on Linux the systemd units. `SHA256SUMS` covers every file on the release page.
 
 ```bash
 VERSION=0.6.0

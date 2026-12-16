@@ -4,7 +4,8 @@
 
 Accepted, 2026-12-15. Step 1 of the build order is implemented: the record
 (`pywattch.record`), the converters and the `wattch-convert` command. Steps 2
-and 3 are not built.
+and 3 are not built. The first packaging step of section 7 is built: a `.deb`,
+an `.rpm` and an `.apk` on the GitHub Release.
 
 The record replaces the converter interface drafted in
 [pull request 41](https://github.com/chakib-belgaid/wattch/pull/41), which took
@@ -137,17 +138,25 @@ hide a privileged action.
   building once a client has to call the `wattch` binary, which no client does
   today.
 
-Order of work: a `.deb` attached to the GitHub Release, which needs no registry
-account and no signing key; then a Homebrew tap; then an apt repository, so the
-package installs by name.
+Order of work: a `.deb`, an `.rpm` and an Alpine `.apk` attached to the GitHub
+Release, which need no registry account and no signing key; then a Homebrew
+tap; then package repositories, so the package installs by name. The first step
+is built: `packaging/nfpm.yaml` describes the package once for the three
+formats.
+
+The package grants access to nobody. It installs the service and creates the
+`wattch` group, and the daemon socket stays root-only until an administrator
+opens it, because RAPL counters are a side channel.
 
 Two limits apply:
 
 - A language package manager cannot call a system one. Installing a client does
   not install the daemon, so two commands remain: the system package, then the
   client.
-- macOS has no service definition yet. `packaging/` holds systemd units only,
-  so a Homebrew package needs a launchd one first.
+- macOS has no service definition yet. `packaging/` holds systemd units and an
+  OpenRC script, so a Homebrew package needs a launchd one first.
+- The Alpine package has no NVIDIA GPU backend. Its binaries are static musl
+  builds, which cannot load NVML, and NVIDIA ships no musl library.
 
 ## Build order
 
@@ -183,6 +192,6 @@ Negative:
 - A pipeline engine, or any file in which users wire stages together.
 - An external power meter backend.
 - Energy test runners for languages other than Python.
-- Building the system packages of section 7. They belong to the release
-  pipeline and get their own change.
+- The Homebrew tap and the package repositories of section 7, and signing the
+  packages.
 - Any change to `wattch-powerd` or the wire protocol.

@@ -1,0 +1,20 @@
+#!/sbin/openrc-run
+# OpenRC service for wattch-powerd (Alpine). Options: /etc/conf.d/wattch-powerd.
+#
+# Running as root, the daemon binds /run/wattch/wattch-powerd.sock itself and
+# only root may connect. systemd hosts use wattch-powerd.service and
+# wattch-powerd.socket instead.
+
+description="Wattch powermeter daemon (privileged energy counter acquisition)"
+
+command="/usr/bin/wattch-powerd"
+command_args="--node-id $(hostname) ${WATTCH_POWERD_OPTS:---backend linux-rapl}"
+command_background=true
+pidfile="/run/${RC_SVCNAME}.pid"
+output_log="/var/log/${RC_SVCNAME}.log"
+error_log="/var/log/${RC_SVCNAME}.log"
+
+depend() {
+	need localmount
+	after bootmisc
+}

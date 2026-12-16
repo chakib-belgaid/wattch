@@ -1,0 +1,6 @@
+# Options for wattch-powerd on OpenRC. See `wattch-powerd --help`.
+#
+# --backend linux-rapl reads the powercap RAPL counters and fails to start on
+# a host without them. `--backend synthetic` needs no hardware and returns
+# made-up values: use it only to try the tools.
+WATTCH_POWERD_OPTS="--backend linux-rapl"

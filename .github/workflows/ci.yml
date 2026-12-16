@@ -41,6 +41,7 @@ jobs:
       vscode: ${{ steps.areas.outputs.vscode }}
       docs: ${{ steps.areas.outputs.docs }}
       testbed: ${{ steps.areas.outputs.testbed }}
+      packages: ${{ steps.areas.outputs.packages }}
       workflows: ${{ steps.areas.outputs.workflows }}
     steps:
       - uses: actions/checkout@v7
@@ -107,10 +108,14 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+          targets: x86_64-unknown-linux-musl
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
+      # The Alpine package is a musl build, and musl's libc types differ from
+      # glibc's. Without this a glibc-only line would first fail at release.
+      - run: cargo check --workspace --locked --target x86_64-unknown-linux-musl
       # Catches manifest problems (e.g. a path dependency without a version)
       # that would otherwise only fail at release time.
       - run: cargo package --workspace --locked --no-verify
@@ -316,6 +321,13 @@ jobs:
     if: needs.changes.outputs.testbed == 'true' && github.event_name == 'pull_request'
     uses: ./.github/workflows/testbed-image.yml
 
+  # Release builds for two architectures and three container installs: only
+  # for pull requests that change the packaging.
+  packages:
+    needs: changes
+    if: needs.changes.outputs.packages == 'true' && github.event_name == 'pull_request'
+    uses: ./.github/workflows/packages.yml
+
   result:
     name: CI result
     if: always()
@@ -334,6 +346,7 @@ jobs:
       - vscode
       - docs
       - testbed
+      - packages
     runs-on: ubuntu-latest
     steps:
       - name: Every suite that ran passed

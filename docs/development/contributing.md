@@ -64,7 +64,8 @@ Run workflow) runs every suite.
 | `clients/go/`, `clients/java/`, `clients/javascript/` | that client |
 | `editors/` | VS Code extension |
 | `.github/` | workflow lint; `ci.yml` itself runs every suite |
-| `packaging/testbed/`, `packaging/wattch-powerd.*` | testbed image (pull requests only) |
+| `packaging/testbed/`, `packaging/wattch-powerd.service`, `.socket` | testbed image (pull requests only) |
+| `packaging/` except `testbed/` and `rapl-fixture/` | system packages: build and install test (pull requests only) |
 
 The table above is a summary. The rules themselves are in
 `.github/scripts/changed-areas.sh`, the only place that maps paths to suites.
@@ -82,6 +83,8 @@ Three things run whatever changed, or need a note:
   integration tests run against a real daemon instead of skipping.
 - **Rust on macOS** (`cargo check`) runs after merge and on a manual run, not
   on pull requests, because macOS runners are slow to start.
+- **The Rust suite also checks the musl target**, because the Alpine package
+  is a musl build and musl's libc types differ from glibc's.
 
 `CI result` fails when any suite that ran failed and passes when suites were
 skipped. It is the check to require if `main` gets branch protection.
