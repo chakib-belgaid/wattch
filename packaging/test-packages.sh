@@ -36,9 +36,9 @@ test "$(systemctl is-active wattch-powerd.service || true)" = inactive
 grep -q '^wattch:' /etc/group
 wattch version
 
-# No RAPL here: swap the backend and drop the powercap path it protects.
+# No RAPL here: swap the backend. The rest of the unit runs as shipped.
 mkdir -p /etc/systemd/system/wattch-powerd.service.d
-printf '[Service]\nReadOnlyPaths=\nExecStart=\nExecStart=/usr/bin/wattch-powerd --backend synthetic --node-id test\n' \
+printf '[Service]\nExecStart=\nExecStart=/usr/bin/wattch-powerd --backend synthetic --node-id test\n' \
   > /etc/systemd/system/wattch-powerd.service.d/test.conf
 systemctl daemon-reload
 
