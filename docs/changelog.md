@@ -26,6 +26,12 @@ How versions work:
 
 ### Added
 
+- Impact estimator: a null validation harness,
+  `python -m pywattch.impact.validation`. It runs no-op targets and A/A
+  comparisons under controlled background load, logs each raw observation,
+  and scores bias, uncertainty coverage and confident-but-wrong `VALID`
+  records. `replay` re-scores a saved log with a different estimator or
+  model. See [Impact estimator](guides/impact-estimator.md#null-validation-harness).
 - Website: the navigation bar shows the current release number, linked to
   this changelog.
 
