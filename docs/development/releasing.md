@@ -83,9 +83,14 @@ crates.io    PyPI       npm    Maven Central   Go module tag   VS Code Marketpla
    `crates/wattch-mcp/Cargo.toml`, then run `cargo build` so `Cargo.lock`
    follows.
 
-2. Merge that change to `main`.
+2. In [`docs/changelog.md`](../changelog.md), rename **Unreleased** to
+   `X.Y.Z — YYYY-MM-DD`, add the protocol version and the Release and Diff
+   links under it as the earlier entries do, and start a new empty
+   **Unreleased** section above it.
 
-3. Tag the merge commit and push the tag:
+3. Merge both changes to `main`.
+
+4. Tag the merge commit and push the tag:
 
    ```bash
    git tag v0.5.0

@@ -13,6 +13,7 @@ domain; <https://chakib-belgaid.github.io/wattch/> redirects there).
 ```text
 docs/                  the content: plain Markdown, readable on GitHub too
   intro.md
+  changelog.md         release history (Keep a Changelog format)
   getting-started/  concepts/  guides/  reference/  development/
   protocol-v0.md  powerd.md  mcp.md  energy-tests.md   (historical paths, kept)
   decisions/           architecture decision records

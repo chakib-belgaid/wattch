@@ -19,7 +19,7 @@ export default function Hero(): ReactNode {
         <div className={styles.heroText}>
           <ul className={styles.status} aria-label="Project status">
             <li>
-              <Link href={`${repoUrl}/releases`}>
+              <Link to="/docs/changelog">
                 <span className={styles.statusKey}>release</span> v{wattchVersion}
               </Link>
             </li>

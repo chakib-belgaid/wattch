@@ -13,7 +13,7 @@
 
 **Trace-first energy measurement for software and AI workloads.**
 
-Full documentation: **https://chakibbelgaid.com/wattch/** (sources in [`docs/`](docs/), site in [`website/`](website/)).
+Full documentation: **https://chakibbelgaid.com/wattch/** (sources in [`docs/`](docs/), site in [`website/`](website/)). What changed in each release: [changelog](docs/changelog.md).
 
 Wattch reads hardware energy counters (RAPL today) through a small privileged daemon, streams raw, timestamped samples over a strict local protocol, and lets unprivileged tools — a CLI, a Python client, a profiler, energy tests — turn those traces into answers.
 
