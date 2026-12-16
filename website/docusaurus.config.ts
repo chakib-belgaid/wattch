@@ -182,6 +182,17 @@ const config: Config = {
           position: 'left',
         },
         {
+          // The released version, read from Cargo.toml like the homepage
+          // status line. It never shows as active: on the changelog page
+          // the Changelog item is the highlighted one.
+          to: '/docs/changelog',
+          label: `v${wattchVersion}`,
+          'aria-label': `Wattch ${wattchVersion}: changelog`,
+          activeBaseRegex: '(?!)',
+          position: 'right',
+          className: 'navbar-version',
+        },
+        {
           href: repoUrl,
           label: 'GitHub',
           position: 'right',
