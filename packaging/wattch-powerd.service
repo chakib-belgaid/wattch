@@ -69,7 +69,10 @@ ProtectHome=true
 PrivateTmp=true
 PrivateDevices=true
 NoNewPrivileges=true
-ReadOnlyPaths=/sys/class/powercap
+# The leading "-" makes systemd skip the path when it is missing (virtual
+# machines, containers, hosts without RAPL). Without it the unit fails with
+# status=226/NAMESPACE before the daemon can report what is missing.
+ReadOnlyPaths=-/sys/class/powercap
 ProtectControlGroups=true
 ProtectKernelModules=true
 ProtectKernelTunables=true
