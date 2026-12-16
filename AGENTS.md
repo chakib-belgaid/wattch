@@ -17,6 +17,7 @@ privileged acquisition daemon (wattch-powerd: linux-rapl, linux-perf-rapl, apple
 deterministic measurement daemon (wattch-testd)
 CLI (wattch: sources, capture, run, inspect, validate) and MCP adapter (wattch-mcp)
 unprivileged Python client, profiler, energy tests, and VSCode extension (pywattch)
+energy record and converters (pywattch.record, pywattch.convert, wattch-convert, plugins/python)
 ```
 
 Keep new features hardware-testable through `wattch-testd` first, and keep interpretation outside `wattch-powerd`.
@@ -168,6 +169,27 @@ testability
 future backend substitution
 ```
 
+### 8. One energy record, no pipeline framework
+
+After the meter, a result travels as one `EnergyRecord` (ADR 0006):
+
+```text
+producers -> wattch-powerd -> meter -> [impact estimator] -> [converter] -> consumers -> presentation
+```
+
+```text
+joules are the only unit inside a record; source units are normalised on the way in
+one record per measured boundary; never sum records without a declared disjoint group
+a converter reads a record and adds one conversion; it never changes joules, boundary or validity
+the estimator and the converters are optional and need no configuration on the minimal path
+each stage is written once and reached by a command that reads and writes the record as JSON
+nothing after the meter runs inside the measured window
+```
+
+Do not add a shared stage interface, a stage registry or a pipeline configuration file.
+
+The record is interpretation-layer data. It never enters `wattch-powerd`, the hot-path sample or the wire protocol.
+
 ## Repository map
 
 ```text
@@ -186,6 +208,18 @@ crates/wattch-testd
 crates/wattch-cli
   User-facing CLI.
   Should talk to a daemon over a socket and write reproducible run artifacts.
+
+clients/python/pywattch/record.py
+  The energy record and its JSON contract (ADR 0006).
+
+clients/python/pywattch/convert, plugins/python
+  Converter interface, the wattch-convert command, and converter plugins.
+  Reporting layer only. Never called from a daemon.
+
+packaging
+  systemd units, the OpenRC script, and the .deb/.rpm/.apk system package
+  (nfpm.yaml, build-packages.sh, test-packages.sh). The package grants access
+  to nobody: the daemon socket stays root-only until an administrator opens it.
 
 proto/wattch/v0/wattch.proto
   Canonical schema draft for protocol semantics.

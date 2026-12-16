@@ -1,19 +1,21 @@
 name: CI
 
-# The Rust workspace: the fast check that runs on every pull request that can
-# affect it. The clients, the VS Code extension and the macOS build each have
-# their own workflow, so a pull request only runs the suites its changes can
-# break. Every push to main still runs all of them.
+# Every check for a pull request or a push to main, in one workflow.
+#
+# `changes` reads the list of changed files and decides which suites run. The
+# path rules live in .github/scripts/changed-areas.sh and nowhere else. A
+# manual run (Actions -> CI -> Run workflow) runs every suite.
+#
+# `CI result` is the one check to require in branch protection: it fails when a
+# suite that ran failed, and passes when suites were skipped as not affected.
+#
+# Not here: docs-deploy.yml publishes the documentation, release.yml builds and
+# publishes a tag.
 
 on:
   push:
     branches: [main]
   pull_request:
-    paths-ignore:
-      - "docs/**"
-      - "website/**"
-      - "clients/**"
-      - "editors/**"
   workflow_dispatch:
 
 permissions:
@@ -25,17 +27,331 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  changes:
+    name: Changed areas
+    runs-on: ubuntu-latest
+    outputs:
+      rust: ${{ steps.areas.outputs.rust }}
+      need_testd: ${{ steps.areas.outputs.need_testd }}
+      python: ${{ steps.areas.outputs.python }}
+      plugins: ${{ steps.areas.outputs.plugins }}
+      go: ${{ steps.areas.outputs.go }}
+      java: ${{ steps.areas.outputs.java }}
+      javascript: ${{ steps.areas.outputs.javascript }}
+      vscode: ${{ steps.areas.outputs.vscode }}
+      docs: ${{ steps.areas.outputs.docs }}
+      testbed: ${{ steps.areas.outputs.testbed }}
+      packages: ${{ steps.areas.outputs.packages }}
+      workflows: ${{ steps.areas.outputs.workflows }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # Full history: the diff needs the base commit.
+          fetch-depth: 0
+      - id: areas
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          case "$EVENT" in
+            pull_request) range=("$PR_BASE...$PR_HEAD") ;;
+            push) range=("$PUSH_BEFORE" "$GITHUB_SHA") ;;
+            *) range=() ;;
+          esac
+          # --no-renames lists both the old and the new path of a moved file.
+          if [ "${#range[@]}" -gt 0 ] && files=$(git diff --name-only --no-renames "${range[@]}"); then
+            printf '%s\n' "$files"
+            printf '%s\n' "$files" | .github/scripts/changed-areas.sh | tee -a "$GITHUB_OUTPUT"
+          else
+            echo "::notice::No diff to read; running every suite."
+            ALL=true .github/scripts/changed-areas.sh < /dev/null | tee -a "$GITHUB_OUTPUT"
+          fi
+
+  # Cheap, so it always runs: a partial version bump fails here and not at
+  # release time. release.yml runs the same script against the tag.
+  versions:
+    name: Versions agree
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: python .github/scripts/check-versions.py
+
+  # release.yml only runs on a tag, so a mistake in it would otherwise show up
+  # in the middle of a release.
+  workflows:
+    name: Lint workflows
+    needs: changes
+    if: needs.changes.outputs.workflows == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version: stable
+          cache: false
+      - run: go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+      - run: actionlint -color
+      - run: bash -n .github/scripts/changed-areas.sh
+
   rust:
+    name: Rust workspace
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+          targets: x86_64-unknown-linux-musl
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
+      # The Alpine package is a musl build, and musl's libc types differ from
+      # glibc's. Without this a glibc-only line would first fail at release.
+      - run: cargo check --workspace --locked --target x86_64-unknown-linux-musl
       # Catches manifest problems (e.g. a path dependency without a version)
       # that would otherwise only fail at release time.
       - run: cargo package --workspace --locked --no-verify
+
+  # Release binaries ship for Apple Silicon; keep the workspace compiling there.
+  # macOS runners are slow to get on pull requests, so this runs after merge
+  # and on a manual run. release.yml builds the macOS binaries for every tag.
+  macos:
+    name: Rust on macOS
+    needs: changes
+    if: needs.changes.outputs.rust == 'true' && github.event_name != 'pull_request'
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo check --workspace --all-targets --locked
+
+  # The four clients test against a real daemon. It is built once here and
+  # handed to them, so the client jobs need no Rust toolchain.
+  testd:
+    name: Build wattch-testd
+    needs: changes
+    if: needs.changes.outputs.need_testd == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build -p wattch-testd --locked
+      - uses: actions/upload-artifact@v7
+        with:
+          name: wattch-testd
+          path: target/debug/wattch-testd
+          if-no-files-found: error
+          retention-days: 1
+
+  python:
+    name: Python client
+    needs: [changes, testd]
+    if: needs.changes.outputs.python == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - uses: actions/download-artifact@v8
+        with:
+          name: wattch-testd
+          path: target/debug
+      # Without the binary the integration tests skip and the job stays green.
+      - run: chmod +x target/debug/wattch-testd && target/debug/wattch-testd --help > /dev/null
+      - name: Install Python package + test/build tooling
+        run: pip install -e "clients/python[profiler]" pytest build twine
+      - run: python -m pytest clients/python/tests
+      - run: python -m build clients/python
+      - run: twine check clients/python/dist/*
+
+  # Reporting-layer converter plugins. No daemon needed; runs on the oldest
+  # supported Python so plugin code stays 3.10-compatible.
+  plugins:
+    name: Converter plugins
+    needs: changes
+    if: needs.changes.outputs.plugins == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.10"
+      - name: Install pywattch and both carbon plugins
+        run: >-
+          pip install -e clients/python
+          -e plugins/python/wattch-carbon-ember
+          -e plugins/python/wattch-carbon-electricitymaps
+          pytest build twine
+      - run: >-
+          python -m pytest
+          clients/python/tests/test_record.py
+          clients/python/tests/test_convert.py
+          plugins/python/wattch-carbon-ember/tests
+          plugins/python/wattch-carbon-electricitymaps/tests
+      - run: python -m build plugins/python/wattch-carbon-ember --outdir dist
+      - run: python -m build plugins/python/wattch-carbon-electricitymaps --outdir dist
+      - run: twine check dist/*
+
+  go:
+    name: Go client
+    needs: [changes, testd]
+    if: needs.changes.outputs.go == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version: stable
+          # Standard library only: there is no go.sum to key a cache on.
+          cache: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: wattch-testd
+          path: target/debug
+      - run: chmod +x target/debug/wattch-testd && target/debug/wattch-testd --help > /dev/null
+      - working-directory: clients/go
+        run: test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
+      - working-directory: clients/go
+        run: go vet ./...
+      - working-directory: clients/go
+        run: go test -race ./...
+
+  java:
+    name: Java client
+    needs: [changes, testd]
+    if: needs.changes.outputs.java == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+          cache-dependency-path: clients/java/pom.xml
+      - uses: actions/download-artifact@v8
+        with:
+          name: wattch-testd
+          path: target/debug
+      - run: chmod +x target/debug/wattch-testd && target/debug/wattch-testd --help > /dev/null
+      - working-directory: clients/java
+        run: mvn -B -q verify
+
+  javascript:
+    name: JavaScript client
+    needs: [changes, testd]
+    if: needs.changes.outputs.javascript == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: clients/javascript/package-lock.json
+      - uses: actions/download-artifact@v8
+        with:
+          name: wattch-testd
+          path: target/debug
+      - run: chmod +x target/debug/wattch-testd && target/debug/wattch-testd --help > /dev/null
+      - working-directory: clients/javascript
+        run: npm ci
+      - working-directory: clients/javascript
+        run: npm test
+      - working-directory: clients/javascript
+        run: npm pack --dry-run
+
+  vscode:
+    name: VS Code extension
+    needs: changes
+    if: needs.changes.outputs.vscode == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: editors/vscode-energy-tests/package-lock.json
+      - working-directory: editors/vscode-energy-tests
+        run: npm ci
+      - working-directory: editors/vscode-energy-tests
+        run: npm test
+      - working-directory: editors/vscode-energy-tests
+        run: npx --yes @vscode/vsce@4.1.1 package --no-dependencies
+
+  # The build fails on broken links, broken anchors and bad Markdown links.
+  # Nothing is published. On a push to main, docs-deploy.yml runs this same
+  # build and then publishes it, so it is not repeated here.
+  docs:
+    name: Docs build
+    needs: changes
+    if: needs.changes.outputs.docs == 'true' && github.event_name != 'push'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: website
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: website/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run research:test
+      - run: npm run build
+
+  # The slowest job by far: only for pull requests that change the image.
+  testbed:
+    needs: changes
+    if: needs.changes.outputs.testbed == 'true' && github.event_name == 'pull_request'
+    uses: ./.github/workflows/testbed-image.yml
+
+  # Release builds for two architectures and three container installs: only
+  # for pull requests that change the packaging.
+  packages:
+    needs: changes
+    if: needs.changes.outputs.packages == 'true' && github.event_name == 'pull_request'
+    uses: ./.github/workflows/packages.yml
+
+  result:
+    name: CI result
+    if: always()
+    needs:
+      - changes
+      - versions
+      - workflows
+      - rust
+      - macos
+      - testd
+      - python
+      - plugins
+      - go
+      - java
+      - javascript
+      - vscode
+      - docs
+      - testbed
+      - packages
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every suite that ran passed
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          echo "$NEEDS" | jq -r 'to_entries[] | "\(.value.result)\t\(.key)"'
+          echo "$NEEDS" | jq -e 'all(.[]; .result == "success" or .result == "skipped")' > /dev/null

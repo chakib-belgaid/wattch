@@ -1,7 +1,7 @@
 ---
 title: Releasing
 sidebar_label: Releasing
-description: How a tag becomes a GitHub Release, crates on crates.io, a wheel on PyPI, the Java, JavaScript and Go clients, and a VS Code extension, and the one-time registry setup.
+description: How a tag becomes a GitHub Release with system packages, crates on crates.io, a wheel on PyPI, the Java, JavaScript and Go clients, and a VS Code extension, and the one-time registry setup.
 ---
 
 A release is one git tag, `vX.Y.Z`. Pushing it runs
@@ -11,7 +11,10 @@ which ships every deliverable at the same version.
 ## What the pipeline does
 
 ```text
-version check ──┬── binaries (linux x86_64, linux aarch64, macOS arm64)
+version check ──┬── binaries (linux x86_64 and aarch64, each for glibc and
+                │     static musl; macOS arm64)
+                │     └── system packages (.deb, .rpm, .apk for amd64 and
+                │           arm64, each installed in a container)
                 ├── Python sdist + wheel (twine check --strict)
                 ├── VS Code .vsix (npm test, vsce package)
                 ├── Java jar + sources + javadoc (mvn -P release verify)
@@ -30,7 +33,13 @@ crates.io    PyPI       npm    Maven Central   Go module tag   VS Code Marketpla
 ```
 
 - The **version check** fails the run unless the tag and every version string
-  agree (list below).
+  agree (list below). It is `.github/scripts/check-versions.py`, and CI runs
+  the same script on every pull request, so a partial bump fails there first.
+- The **system packages** are built from the release's own binaries by
+  `packaging/build-packages.sh` and installed, run and removed on Debian,
+  Fedora and Alpine by `packaging/test-packages.sh` before the release is
+  created. Both scripts run locally too; they need
+  [nFPM](https://nfpm.goreleaser.com) and Docker.
 - Nothing is published until **all** builds pass. The testbed image is the
   exception: it takes about 20 minutes and depends on the Ubuntu mirror, so
   it is attached to the GitHub Release afterwards and never blocks it. If it
@@ -52,7 +61,8 @@ crates.io    PyPI       npm    Maven Central   Go module tag   VS Code Marketpla
    clients/python/pyproject.toml             [project] version
    clients/python/pywattch/__init__.py       __version__
    clients/python/pywattch/client.py         __version__
-   editors/vscode-energy-tests/package.json  "version"
+   editors/vscode-energy-tests/package.json  "version" (and package-lock.json,
+                                              as for the JavaScript client)
    clients/java/pom.xml                      <version>
    clients/java/.../WattchClient.java        CLIENT_VERSION
    clients/javascript/package.json           "version" (npm version X.Y.Z
@@ -62,7 +72,7 @@ crates.io    PyPI       npm    Maven Central   Go module tag   VS Code Marketpla
    clients/go/client.go                      Version
    ```
 
-   If the minor version changes (0.5 → 0.6), also update the `version = "0.5.0"`
+   If the minor version changes (0.6 → 0.7), also update the `version = "0.6.0"`
    requirements on the `wattch-*` path dependencies in `Cargo.toml` and
    `crates/wattch-mcp/Cargo.toml`, then run `cargo build` so `Cargo.lock`
    follows.

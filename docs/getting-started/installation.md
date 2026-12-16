@@ -1,7 +1,7 @@
 ---
 title: Installation
 sidebar_label: Installation
-description: Build the Wattch daemons and CLI from source, install the Python, Java, JavaScript or Go client, and deploy wattch-powerd on a Linux host.
+description: Install the Wattch system package or build the daemons and CLI from source, install the Python, Java, JavaScript or Go client, and deploy wattch-powerd on a Linux host.
 ---
 
 Every tagged release ships prebuilt binaries, the `pywattch` Python package,
@@ -13,7 +13,8 @@ source.
 
 | What | Command |
 | --- | --- |
-| Daemons + CLI | download from [GitHub Releases](https://github.com/chakib-belgaid/wattch/releases/latest), or `cargo install wattch-cli wattch-powerd wattch-testd wattch-mcp` |
+| Daemons + CLI on Linux | the `.deb`, `.rpm` or `.apk` system package: see [below](#linux-system-package) |
+| Daemons + CLI, any platform | an archive from [GitHub Releases](https://github.com/chakib-belgaid/wattch/releases/latest), or `cargo install wattch-cli wattch-powerd wattch-testd wattch-mcp` |
 | Python client | `pip install pywattch` (add `[profiler]` for the energy profiler) |
 | Java client | Maven Central: `io.github.chakib-belgaid:wattch-client` |
 | JavaScript client | `npm install wattch-client` |
@@ -21,13 +22,67 @@ source.
 | VS Code extension | install "Wattch Energy & Impact" from the Marketplace or Open VSX, or the `.vsix` from the release page |
 | Dedicated measurement machine | write `wattch-testbed-<version>-amd64.img.xz` from the release page to a USB stick: see [Testbed image](../guides/testbed-image.md) |
 
-Release archives exist for `x86_64-unknown-linux-gnu`,
-`aarch64-unknown-linux-gnu` (glibc 2.35 or newer) and `aarch64-apple-darwin`.
-Each holds `bin/`, `LICENSE` and, on Linux, the systemd units in
-`systemd/`. Verify downloads against `SHA256SUMS` on the same page.
+### Linux system package
+
+One package holds `wattch`, `wattch-powerd`, `wattch-testd` and `wattch-mcp`,
+installs the service definition and creates the `wattch` group. It exists for
+`amd64` and `arm64`. The packages are not signed and are not in a repository
+yet, so you download the file and check it against `SHA256SUMS` on the release
+page.
+
+Debian and Ubuntu:
 
 ```bash
-VERSION=0.5.3
+VERSION=0.6.0
+curl -LO "https://github.com/chakib-belgaid/wattch/releases/download/v$VERSION/wattch_$VERSION-1_amd64.deb"
+sudo apt install "./wattch_$VERSION-1_amd64.deb"
+```
+
+Fedora:
+
+```bash
+VERSION=0.6.0
+curl -LO "https://github.com/chakib-belgaid/wattch/releases/download/v$VERSION/wattch-$VERSION-1.x86_64.rpm"
+sudo dnf install "./wattch-$VERSION-1.x86_64.rpm"
+```
+
+Alpine, as root:
+
+```bash
+VERSION=0.6.0
+wget "https://github.com/chakib-belgaid/wattch/releases/download/v$VERSION/wattch_$VERSION-r1_x86_64.apk"
+apk add --allow-untrusted "./wattch_$VERSION-r1_x86_64.apk"
+```
+
+On `arm64` the file names end in `_arm64.deb`, `.aarch64.rpm` and
+`_aarch64.apk`.
+
+| | `.deb`, `.rpm` | `.apk` |
+| --- | --- | --- |
+| Service | systemd socket, enabled and started by the install. The daemon itself starts on the first connection. | OpenRC service, installed but not started. |
+| Start it | nothing to do | `rc-update add wattch-powerd default`, then `rc-service wattch-powerd start` |
+| Who can measure after the install | root only | root only |
+| NVIDIA GPU backend | yes | no: the static musl build cannot load NVML |
+| Needs | glibc 2.35 or newer | nothing |
+
+The install grants access to nobody. To let a normal user measure on a systemd
+host, follow [Let a user measure](#let-a-user-measure). On Alpine there is no
+packaged way to do that yet.
+
+An upgrade restarts the daemon if it is running, and leaves the socket
+disabled if you disabled it. Removing the package stops and disables the
+service and leaves the `wattch` group in place.
+
+### Release archives
+
+Release archives exist for `x86_64-unknown-linux-gnu`,
+`aarch64-unknown-linux-gnu` (glibc 2.35 or newer), `x86_64-unknown-linux-musl`,
+`aarch64-unknown-linux-musl` (static, any Linux, no NVIDIA GPU backend) and
+`aarch64-apple-darwin`. Each holds `bin/`, `LICENSE` and, on Linux, the systemd
+units in `systemd/`. Verify downloads against `SHA256SUMS` on the same page.
+
+```bash
+VERSION=0.6.0
 TARGET=x86_64-unknown-linux-gnu
 curl -LO "https://github.com/chakib-belgaid/wattch/releases/download/v$VERSION/wattch-$VERSION-$TARGET.tar.gz"
 tar -xzf "wattch-$VERSION-$TARGET.tar.gz"
@@ -102,12 +157,17 @@ python3 -m venv .venv
 
 | Extra | Adds |
 | --- | --- |
-| *(none)* | client, `EnergyMeter`, handlers, energy tests, impact estimator |
+| *(none)* | client, `EnergyMeter`, handlers, energy tests, impact estimator, energy records, `wattch-convert` |
 | `profiler` | `pyinstrument`, for the [energy profiler](../guides/profiler.md) |
 | `dev` | `pytest` and `pyinstrument`, for running the test suite |
 
-The package also installs two console scripts: `wattch-energytest` and
-`wattch-impact`. See the [Python client guide](../guides/python-client.md).
+The package also installs three console scripts: `wattch-energytest`,
+`wattch-impact` and `wattch-convert`. See the
+[Python client guide](../guides/python-client.md).
+
+The carbon converters are separate, optional packages in `plugins/python`:
+`wattch-carbon-ember` and `wattch-carbon-electricitymaps`. Nothing else needs
+them. See [Converting energy](../guides/converting-energy.md).
 
 ### Java, JavaScript and Go clients
 
@@ -134,7 +194,9 @@ wattch sources
 ### Linux host with RAPL: systemd socket activation
 
 This is the supported production deployment. systemd owns the socket file
-(path, mode, group) and starts the daemon on demand:
+(path, mode, group) and starts the daemon on demand. The `.deb` and `.rpm`
+[system packages](#linux-system-package) do this step for you, with the binary
+in `/usr/bin` and the units in `/usr/lib/systemd/system`. By hand:
 
 ```bash
 sudo install -m 755 target/release/wattch-powerd /usr/local/bin/
@@ -165,6 +227,14 @@ why each piece is there.
 
 Run these from the same directory as the install commands above. Set
 `MEASURE_USER` to the account that will run `wattch`.
+
+:::note Installed from the `.deb` or `.rpm`?
+Three things differ. The `wattch` group already exists, so skip `groupadd`.
+The tmpfiles file is
+`/usr/share/doc/wattch/examples/wattch-powerd.tmpfiles`, not
+`packaging/wattch-powerd.tmpfiles`. The daemon is `/usr/bin/wattch-powerd`,
+so write that path in the `ExecStart=` line below.
+:::
 
 ```bash
 MEASURE_USER=alice

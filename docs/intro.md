@@ -10,8 +10,8 @@ slug: /intro
 It reads hardware energy counters (RAPL today, Apple `powermetrics` on macOS)
 through one small privileged daemon, streams raw, timestamped samples over a
 strict local protocol, and lets unprivileged tools — a CLI, a Python client, a
-profiler, energy tests, a coding-agent adapter — turn those traces into
-answers.
+profiler, energy tests, converters, a coding-agent adapter — turn those traces
+into answers.
 
 The question it is built around is not only:
 
@@ -30,7 +30,7 @@ behaviour, scheduling effects, idle recovery, and AI-specific spans such as
 requests, tokens, tool calls and agent steps.
 
 :::info Status
-Wattch **0.5.3**, wire protocol **v0.4**, active development. The backends
+Wattch **0.6.0**, wire protocol **v0.4**, active development. The backends
 (`linux-rapl`, `linux-perf-rapl`, `nvidia-nvml`, `apple-powermetrics`, Linux OS
 telemetry, `synthetic`), the `wattch` CLI, `wattch-mcp`, `pywattch`, and the
 Java, JavaScript and Go clients work end to end.
@@ -53,6 +53,7 @@ flowchart LR
     CLI["wattch CLI"]
     PY["pywattch<br/>meter · profiler · energy tests"]
     OC["Java · JavaScript · Go<br/>clients"]
+    CV["wattch-convert<br/>kWh · gCO2e"]
     MCP["wattch-mcp<br/>coding agents"]
     VS["VS Code extension"]
   end
@@ -61,6 +62,7 @@ flowchart LR
   D --> OC
   D --> MCP
   PY --> VS
+  PY -- "energy record" --> CV
 ```
 
 Your code, your tests and your profiler never run as root. The socket
@@ -88,11 +90,12 @@ sockets is the boundary between acquisition and everything else. See
 
 | Component | Role |
 | --- | --- |
-| `wattch-powerd` | Privileged acquisition daemon: `linux-rapl`, `linux-perf-rapl`, `apple-powermetrics`, Linux OS telemetry, `synthetic`. |
+| `wattch-powerd` | Privileged acquisition daemon: `linux-rapl`, `linux-perf-rapl`, `nvidia-nvml`, `apple-powermetrics`, Linux OS telemetry, `synthetic`. |
 | `wattch-testd` | Deterministic daemon that serves scripted scenarios over the same protocol. |
 | `wattch` | CLI: `sources`, `capture`, `run`, `inspect`, `validate`, `version`. |
 | `wattch-mcp` | Unprivileged MCP stdio adapter for local coding agents. |
-| `pywattch` | Python client: low-level client, pyJoules-style meter, handlers, profiler, energy tests, impact estimator. |
+| `pywattch` | Python client: low-level client, pyJoules-style meter, handlers, profiler, energy tests, impact estimator, energy records. |
+| `wattch-convert` and converter plugins | Convert an energy record to kWh or a carbon estimate, with every factor, source and limitation attached. Optional. |
 | Java, JavaScript and Go clients | Ports of the `pywattch` core: protocol client, meter, handlers, higher-order measurement helpers. |
 | VSCode Energy Tests | Editor view over `pywattch` energy tests. |
 
@@ -105,6 +108,8 @@ together.
   [Quick start](./getting-started/quick-start.md).
 - Measuring Python code: [Python client](./guides/python-client.md) and
   [Energy tests](./energy-tests.md).
+- Turning joules into kWh or a carbon estimate:
+  [Converting energy](./guides/converting-energy.md).
 - Deploying on a Linux host with RAPL: [Running wattch-powerd](./powerd.md).
 - Building on the protocol: [Protocol v0](./protocol-v0.md) and the
   [CLI reference](./reference/cli.md).

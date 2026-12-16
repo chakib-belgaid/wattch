@@ -235,6 +235,10 @@ with `total_joules` and `to_dict()`. Each `EnergySample` has:
 | `top_level_domains` | the `energy` keys that `total_joules` sums |
 | `total_joules` | see [How totals are computed](#how-totals-are-computed) |
 
+`sample.records(run_id=None)` returns one energy record per domain, measured
+ones first, then the estimates. Records are what the converters take: see
+[Converting energy](./converting-energy.md).
+
 ### `measure_energy` and `EnergyContext`
 
 ```python

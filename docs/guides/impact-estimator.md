@@ -8,6 +8,10 @@ description: Estimate the counterfactual whole-package energy impact of one comm
 
 The estimator lives in [`clients/python/pywattch/impact/`](https://github.com/chakib-belgaid/wattch/blob/main/clients/python/pywattch/impact/) (pure Python, standard library only). It reports `estimator_version` `0.4.2-alpha`. The decision behind it is [ADR 0004](../decisions/0004-cgroup-telemetry-and-impact-estimator.md).
 
+:::note Not yet an energy record
+`wattch-impact` returns its own `ImpactRecord` JSON. It does not emit the shared energy record that the converters take. That is step 2 of [ADR 0006](../decisions/0006-energy-record-and-optional-stages.md) and is not built.
+:::
+
 :::warning Alpha, not a validated method
 The repository contains no validation results for this estimator. The figures quoted in ADR 0004 come from bare-metal lab runs on one machine. The validation that the design spec plans has not been run here. Treat results as estimates with stated assumptions, and always read `validity` and `reasons`.
 :::

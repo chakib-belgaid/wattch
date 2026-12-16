@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "wattch-carbon-ember"
+version = "0.1.0"
+description = "Wattch converter plugin: joules to gCO2e with Ember yearly grid carbon intensity (offline, bundled data)"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "Apache-2.0 AND CC-BY-4.0" }
+authors = [{ name = "Mohammed Chakib Belgaid" }]
+dependencies = ["pywattch>=0.6.0"]
+
+[project.entry-points."wattch.converters"]
+carbon-ember = "wattch_carbon_ember:EmberYearlyCarbonConverter"
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[tool.setuptools.packages.find]
+include = ["wattch_carbon_ember*"]
+
+[tool.setuptools.package-data]
+wattch_carbon_ember = ["data/*.csv", "data/*.json"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -30,8 +30,9 @@ from .meter import (
     domains_of,
     measure_energy,
 )
+from .record import EnergyKind, EnergyRecord, EnergyRecordError, Validity
 
-__version__ = "0.5.3"
+__version__ = "0.6.0"
 
 __all__ = [
     "DEFAULT_SOCKET_PATH",
@@ -40,7 +41,10 @@ __all__ = [
     "CSVHandler",
     "EnergyContext",
     "EnergyMeter",
+    "EnergyKind",
     "EnergyProfiler",
+    "EnergyRecord",
+    "EnergyRecordError",
     "EnergySample",
     "EnergyTrace",
     "EventRead",
@@ -48,6 +52,7 @@ __all__ = [
     "RawSample",
     "RawSampleBatch",
     "SourceDescriptor",
+    "Validity",
     "WattchClient",
     "WattchConnectionError",
     "WattchDaemonError",

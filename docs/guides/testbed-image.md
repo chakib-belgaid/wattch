@@ -139,6 +139,6 @@ picks other binaries (for example a release archive's `bin/`), and
 `IMG_SIZE_GB` / `ROOT_SIZE_GB` change the disk and root sizes; the data
 partition takes the rest.
 
-In CI, `.github/workflows/testbed-image.yml` builds the image on pull
-requests that change it, and the release workflow builds it from the
+In CI, `.github/workflows/testbed-image.yml` builds the image. `ci.yml` calls
+it for pull requests that change it, and the release workflow builds it from the
 release's own binaries and attaches it to the GitHub Release.

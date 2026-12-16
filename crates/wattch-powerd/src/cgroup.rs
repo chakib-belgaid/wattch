@@ -510,9 +510,10 @@ mod linux_perf {
     const PERF_TYPE_TRACEPOINT: u32 = 2;
     const PERF_FLAG_PID_CGROUP: libc::c_ulong = 1 << 2;
     const PERF_FLAG_FD_CLOEXEC: libc::c_ulong = 1 << 3;
-    const PERF_EVENT_IOC_ENABLE: libc::c_ulong = 0x2400;
+    // `libc::Ioctl` is c_ulong on glibc and c_int on musl; both values fit either.
+    const PERF_EVENT_IOC_ENABLE: libc::Ioctl = 0x2400;
     // _IOW('$', 6, char *) on x86_64/arm64 Linux = 0x40082406
-    const PERF_EVENT_IOC_SET_FILTER: libc::c_ulong = 0x4008_2406;
+    const PERF_EVENT_IOC_SET_FILTER: libc::Ioctl = 0x4008_2406;
 
     #[repr(C)]
     #[derive(Clone, Copy)]

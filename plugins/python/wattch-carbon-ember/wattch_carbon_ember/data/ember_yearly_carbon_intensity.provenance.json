@@ -1,0 +1,18 @@
+{
+  "dataset": "Ember yearly lifecycle carbon intensity of electricity generation, via Our World in Data",
+  "upstream_repo": "https://github.com/owid/energy-data",
+  "upstream_commit": "9fb7950cb2a07a07ae5576f19ff075e48471dd69",
+  "upstream_path": "owid-energy-data.csv",
+  "upstream_url": "https://raw.githubusercontent.com/owid/energy-data/9fb7950cb2a07a07ae5576f19ff075e48471dd69/owid-energy-data.csv",
+  "upstream_sha256": "266f2e2baad7975351bc9bb4aa061d22b1da9fe4c47d51d2ac6071e01e171f76",
+  "upstream_column": "carbon_intensity_elec",
+  "upstream_column_definition": "Lifecycle carbon intensity of electricity generation: greenhouse gases emitted per unit of generated electricity, in grams of CO2 equivalents per kilowatt-hour (OWID codebook).",
+  "original_source": "Ember - Yearly Electricity Data (2026); Ember - Yearly Electricity Data Europe (2026)",
+  "original_source_url": "https://ember-energy.org/data/yearly-electricity-data/",
+  "license": "CC BY 4.0",
+  "citation": "Ember (2026); Our World in Data energy-data, processed by Our World in Data",
+  "retrieved": "2026-12-15",
+  "extraction": "rows with a value and a 3-letter ISO code; values copied verbatim",
+  "table_rows": 5691,
+  "table_sha256": "8e53cc23bce1dce153d5090b4475027a1309597cc4dc5e755d56bc884f655b7a"
+}

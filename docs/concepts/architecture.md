@@ -1,20 +1,75 @@
 ---
 title: Architecture
 sidebar_label: Architecture
-description: How the Wattch daemons, protocol, CLI and clients fit together, and which layer owns which responsibility.
+description: How the Wattch daemons, protocol, clients, energy record and converters fit together, and which layer owns which responsibility.
 ---
 
 Wattch is a **protocol-first measurement spine**. A privileged daemon acquires
 raw values; a strict, versioned protocol carries them; unprivileged clients
-record, replay and interpret them. This page describes the boundaries and why
-they exist.
+record, replay and interpret them. After the meter, one energy record carries
+each result to the optional stages and the tools. This page describes the
+boundaries and why they exist.
+
+## Data flow
+
+```mermaid
+flowchart LR
+  subgraph priv["Privileged"]
+    SRC["producers<br/>RAPL · perf · NVML<br/>powermetrics · OS"]
+    PD["wattch-powerd"]
+    SRC -- "raw reads" --> PD
+  end
+  subgraph unpriv["Unprivileged"]
+    M["meter<br/>samples to joules"]
+    E["impact estimator<br/>optional"]
+    C["converters<br/>optional"]
+    U["consumers<br/>pywattch · Java · JS · Go"]
+    T["presentation<br/>CLI · MCP · VS Code"]
+  end
+  PD -- "raw samples<br/>+ events" --> M
+  PD -- "raw samples<br/>+ events" --> E
+  M -- "energy record" --> C
+  E -. "energy record<br/>(planned)" .-> C
+  E -- "ImpactRecord<br/>(today)" --> U
+  M -- "energy record" --> U
+  C -- "record<br/>+ conversion" --> U
+  U --> T
+```
+
+Data moves one way. The meter turns raw samples into joules and produces an
+**energy record**: joules for one boundary, whether it was measured or
+estimated, its validity verdict, and any conversions made from it. The
+estimator and the converters are optional, and a consumer receives the same
+record whether or not they ran. The dotted edge is planned: the estimator
+still returns its own `ImpactRecord`. The decision is
+[ADR 0006](../decisions/0006-energy-record-and-optional-stages.md).
+
+Three rules keep this from becoming a pipeline that users have to assemble:
+
+- **The stages share no interface.** The estimator needs raw samples and events,
+  so it is a second way to produce a record. Only a converter has a record on
+  both sides. There is no stage registry and no pipeline configuration.
+- **Each stage is written once and reached by a command** that reads and writes
+  the record as JSON, so another language calls it instead of porting it.
+- **Nothing after the meter runs inside the measured window.** Records are built
+  and converted after the workload has finished.
+
+What exists today, and what does not:
+
+| Part | State in 0.6 |
+| --- | --- |
+| Energy record | `pywattch.record`, with `EnergySample.records()` giving one record per domain |
+| Converters | `pywattch.convert`, the `wattch-convert` command and two carbon plugins. See [Converting energy](../guides/converting-energy.md) |
+| Estimator emitting the record | Not built. `wattch-impact` still returns its own `ImpactRecord` |
+| Records from the Java, JavaScript and Go clients | Not built. They can call `wattch-convert` with a number of joules |
+| One shared meter | Not built. Each client has its own |
 
 ## Components
 
 ```mermaid
 flowchart TB
   subgraph priv["Privileged side"]
-    HW["RAPL powercap / perf PMU<br/>Apple powermetrics<br/>/proc, cgroups"]
+    HW["RAPL powercap / perf PMU<br/>NVIDIA NVML<br/>Apple powermetrics<br/>/proc, cgroups"]
     PD["wattch-powerd"]
     HW --> PD
   end
@@ -22,12 +77,16 @@ flowchart TB
   subgraph unpriv["Unprivileged side"]
     CLI["wattch CLI"]
     PY["pywattch<br/>meter · profiler · energy tests · impact"]
+    OC["Java · JavaScript · Go<br/>clients"]
+    CV["wattch-convert<br/>+ converter plugins"]
     MCP["wattch-mcp"]
     VS["VSCode Energy Tests"]
   end
   RUNS[("runs/&lt;run-id&gt;/<br/>immutable artifacts")]
   PD -- "Unix socket<br/>protocol v0.4" --> CLI
   PD -- "Unix socket" --> PY
+  PD -- "Unix socket" --> OC
+  PY -- "energy record (JSON)" --> CV
   TD -- "same protocol" --> CLI
   TD -- "same protocol" --> PY
   CLI --> RUNS
@@ -41,11 +100,12 @@ flowchart TB
 | `crates/wattch-core` | Domain model only: source descriptors, units, evidence classes, samples, manifests, descriptor validation and the raw stream validator. No daemon, CLI or hardware logic. |
 | `crates/wattch-protocol` | Frame envelope, version constants, typed v0.4 messages, decoding of older v0.1–v0.3 frames, shared socket-path resolution. |
 | `crates/wattch-daemon` | Shared daemon runtime: socket server, sessions, event reads, batching, peer-credential checks. |
-| `crates/wattch-powerd` | The powermeter daemon and its backends: `linux-rapl`, `linux-perf-rapl`, `apple-powermetrics`, `linux-os` telemetry, `synthetic`. |
+| `crates/wattch-powerd` | The powermeter daemon and its backends: `linux-rapl`, `linux-perf-rapl`, `nvidia-nvml`, `apple-powermetrics`, `linux-os` telemetry, `synthetic`. |
 | `crates/wattch-testd` | Deterministic daemon serving scenario files over the same runtime. |
 | `crates/wattch-cli` | The `wattch` binary: `sources`, `capture`, `run`, `inspect`, `validate`, `version`. |
 | `crates/wattch-mcp` | MCP stdio adapter so local coding agents can capture and read artifacts. |
-| `clients/python` | `pywattch`: protocol client, pyJoules-style API, handlers, profiler, energy tests, impact estimator. |
+| `clients/python` | `pywattch`: protocol client, pyJoules-style API, handlers, profiler, energy tests, impact estimator, the energy record and the converter interface with `wattch-convert`. |
+| `plugins/python` | Converter plugins: `wattch-carbon-ember` and `wattch-carbon-electricitymaps`. |
 | `clients/java`, `clients/javascript`, `clients/go` | Ports of pywattch's protocol client, meter, handlers and higher-order helpers. See [Java, JavaScript and Go clients](../guides/other-clients.md). |
 | `editors/vscode-energy-tests` | VSCode test view over `pywattch` energy tests. |
 
@@ -110,10 +170,10 @@ and parts of the client-side layers.
 | Layer | Where it lives | Produces |
 | --- | --- | --- |
 | Acquisition | `wattch-powerd`, `wattch-testd` | raw values, timestamps, sequence numbers |
-| Preprocessing | `pywattch`, `wattch inspect` | deltas, wrap handling, gap detection |
+| Preprocessing | `pywattch`, `wattch inspect` | deltas, wrap handling, gap detection, energy records |
 | Benchmark interpretation | `pywattch.energytest`, profiler | energy per test, per code region |
 | Claim / impact analysis | `pywattch.impact` | counterfactual A/B estimates |
-| Reporting | future | reports, dashboards |
+| Reporting | `pywattch.convert`, converter plugins | records converted to other units, with sources and limitations. Reports and dashboards are future work |
 
 Interpretation always happens in an unprivileged process, on data that is also
 saved raw.
@@ -171,7 +231,10 @@ testability or future backend substitution. Not added on purpose:
 
 - No HWPC Sensor or PowerAPI dependency. A future adapter would import or
   bridge their data, not shape the core protocol.
-- No GPU/NVML backend in `wattch-powerd` yet.
+- No pipeline engine. The stages after the meter are reached one command at a
+  time, and nothing asks a user to wire them together
+  ([ADR 0006](../decisions/0006-energy-record-and-optional-stages.md)).
+- No GPU backend beyond NVIDIA, and no NPU backend.
 - No impact estimation, reporting or dashboard inside the daemon. The impact
   estimator lives in `pywattch.impact`; a future `wattch-impactd` would be a
   separate unprivileged daemon
@@ -182,5 +245,6 @@ testability or future backend substitution. Not added on purpose:
 - [Protocol v0](../protocol-v0.md): wire format, invariants, compatibility.
 - [Sources and samples](./sources-and-samples.md): the data model.
 - [ADR 0001: Protocol-first foundation](../decisions/0001-protocol-first.md).
+- [ADR 0006: One energy record, optional estimator and converters](../decisions/0006-energy-record-and-optional-stages.md).
 - [Starting architecture](../architecture-start.md): the original scope
   document, kept for history.

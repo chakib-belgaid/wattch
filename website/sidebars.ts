@@ -36,6 +36,7 @@ const sidebars: SidebarsConfig = {
         'guides/vscode-extension',
         'guides/profiler',
         'guides/impact-estimator',
+        'guides/converting-energy',
         {type: 'doc', id: 'mcp', label: 'MCP adapter for agents'},
         'guides/deterministic-testing',
       ],
@@ -80,6 +81,11 @@ const sidebars: SidebarsConfig = {
           type: 'doc',
           id: 'decisions/0004-cgroup-telemetry-and-impact-estimator',
           label: '0004 — cgroup telemetry and impact estimator',
+        },
+        {
+          type: 'doc',
+          id: 'decisions/0006-energy-record-and-optional-stages',
+          label: '0006 — Energy record and optional stages',
         },
         {
           type: 'doc',

@@ -35,61 +35,7 @@ jobs:
           python-version: "3.12"
       - id: check
         name: All packages carry the same version (and match the tag)
-        shell: python
-        run: |
-          import json, os, re, sys, tomllib
-          import xml.etree.ElementTree as ET
-
-          with open("Cargo.toml", "rb") as f:
-              cargo = tomllib.load(f)["workspace"]["package"]["version"]
-          with open("clients/python/pyproject.toml", "rb") as f:
-              pyproject = tomllib.load(f)["project"]["version"]
-          with open("editors/vscode-energy-tests/package.json") as f:
-              vscode = json.load(f)["version"]
-
-          def dunder(path):
-              text = open(path).read()
-              return re.search(r'^__version__ = "([^"]+)"', text, re.M).group(1)
-
-          def constant(path, pattern):
-              return re.search(pattern, open(path).read(), re.M).group(1)
-
-          pom = ET.parse("clients/java/pom.xml").getroot()
-          pom_version = pom.find("{http://maven.apache.org/POM/4.0.0}version").text
-          with open("clients/javascript/package.json") as f:
-              npm = json.load(f)["version"]
-          with open("clients/javascript/package-lock.json") as f:
-              lock = json.load(f)
-
-          found = {
-              "Cargo.toml [workspace.package]": cargo,
-              "clients/python/pyproject.toml": pyproject,
-              "clients/python/pywattch/__init__.py": dunder("clients/python/pywattch/__init__.py"),
-              "clients/python/pywattch/client.py": dunder("clients/python/pywattch/client.py"),
-              "editors/vscode-energy-tests/package.json": vscode,
-              "clients/java/pom.xml": pom_version,
-              "clients/java/.../WattchClient.java CLIENT_VERSION": constant(
-                  "clients/java/src/main/java/io/github/chakibbelgaid/wattch/WattchClient.java",
-                  r'CLIENT_VERSION = "([^"]+)"'),
-              "clients/javascript/package.json": npm,
-              "clients/javascript/package-lock.json": lock["version"],
-              "clients/javascript/package-lock.json packages[\"\"]": lock["packages"][""]["version"],
-              "clients/javascript/src/client.ts CLIENT_VERSION": constant(
-                  "clients/javascript/src/client.ts", r'CLIENT_VERSION = "([^"]+)"'),
-              "clients/go/client.go Version": constant("clients/go/client.go", r'^\s*Version = "([^"]+)"'),
-          }
-          if os.environ["GITHUB_REF_TYPE"] == "tag":
-              found["git tag"] = os.environ["GITHUB_REF_NAME"].removeprefix("v")
-
-          for where, value in found.items():
-              print(f"{value:>12}  {where}")
-          if len(set(found.values())) != 1:
-              sys.exit("::error::versions differ; bump them together (docs/development/releasing.md)")
-
-          version = cargo
-          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
-              out.write(f"version={version}\n")
-              out.write(f"prerelease={'true' if '-' in version else 'false'}\n")
+        run: python .github/scripts/check-versions.py
 
   binaries:
     name: Binaries (${{ matrix.target }})
@@ -106,6 +52,12 @@ jobs:
             os: ubuntu-22.04
           - target: aarch64-unknown-linux-gnu
             os: ubuntu-22.04-arm
+          # Static musl builds for the Alpine package. They run on any Linux,
+          # but cannot load NVML, so they have no NVIDIA GPU backend.
+          - target: x86_64-unknown-linux-musl
+            os: ubuntu-22.04
+          - target: aarch64-unknown-linux-musl
+            os: ubuntu-22.04-arm
           - target: aarch64-apple-darwin
             os: macos-latest
     env:
@@ -113,19 +65,21 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
         with:
           key: release-${{ matrix.target }}
       - name: Build
         run: >
-          cargo build --release --locked
+          cargo build --release --locked --target ${{ matrix.target }}
           -p wattch-powerd -p wattch-cli -p wattch-testd -p wattch-mcp
       - name: Package
         shell: bash
         run: |
           mkdir -p "$ARCHIVE/bin"
           for bin in wattch-powerd wattch wattch-testd wattch-mcp; do
-            cp "target/release/$bin" "$ARCHIVE/bin/"
+            cp "target/${{ matrix.target }}/release/$bin" "$ARCHIVE/bin/"
           done
           cp README.md LICENSE "$ARCHIVE/"
           if [[ "$RUNNER_OS" == "Linux" ]]; then
@@ -259,10 +213,18 @@ jobs:
       # with intra-workspace dependencies resolved from a local overlay.
       - run: cargo publish --workspace --locked --dry-run
 
+  # The .deb, .rpm and .apk, each installed in a clean container before the
+  # release is created. See packages.yml.
+  packages:
+    needs: [version, binaries]
+    uses: ./.github/workflows/packages.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
+
   github-release:
     name: GitHub Release
     if: github.ref_type == 'tag'
-    needs: [version, binaries, python, vscode, java, javascript, go, crates]
+    needs: [version, binaries, packages, python, vscode, java, javascript, go, crates]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -275,7 +237,7 @@ jobs:
       - name: Checksums
         working-directory: dist
         run: |
-          sha256sum * > SHA256SUMS
+          sha256sum -- * > SHA256SUMS
           cat SHA256SUMS
       - name: Create release
         env:

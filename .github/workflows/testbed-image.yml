@@ -1,22 +1,18 @@
 name: Testbed image
 
-# Builds the bootable testbed disk image (packaging/testbed). Runs on pull
-# requests that change it, by hand, and from release.yml for every tag, which
-# passes the release version so the image holds that release's binaries.
+# Builds the bootable testbed disk image (packaging/testbed). ci.yml calls it
+# for pull requests that change the image, release.yml calls it for every tag
+# and passes the release version so the image holds that release's binaries,
+# and it can be run by hand. Without a version the binaries are built from the
+# commit.
 
 on:
-  pull_request:
-    paths:
-      - "packaging/testbed/**"
-      - "packaging/wattch-powerd.service"
-      - "packaging/wattch-powerd.socket"
-      - ".github/workflows/testbed-image.yml"
   workflow_dispatch:
   workflow_call:
     inputs:
       version:
         description: Release version whose x86_64 Linux binaries go into the image.
-        required: true
+        required: false
         type: string
 
 permissions:
@@ -46,7 +42,7 @@ jobs:
           tar -xzf "dist/$ARCHIVE.tar.gz" -C dist
           echo "WATTCH_BIN_DIR=$PWD/dist/$ARCHIVE/bin" >> "$GITHUB_ENV"
 
-      # Pull request or manual run: build the binaries from this commit.
+      # No version (pull request or manual run): build the binaries from this commit.
       - if: ${{ !inputs.version }}
         uses: dtolnay/rust-toolchain@stable
       - if: ${{ !inputs.version }}

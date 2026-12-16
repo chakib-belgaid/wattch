@@ -1,0 +1,94 @@
+name: System packages
+
+# Builds the .deb, .rpm and .apk (packaging/nfpm.yaml) for amd64 and arm64 and
+# installs each one in a clean container of its distribution. release.yml calls
+# it for every tag and passes the version, so the packages hold that release's
+# binaries. ci.yml calls it for pull requests that change the packaging, and it
+# can be run by hand; without a version the binaries are built from the commit.
+
+on:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      version:
+        description: Release version whose Linux binaries go into the packages.
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  packages:
+    name: Packages (${{ matrix.arch }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The same runners as the release binaries, so a build from the
+          # commit has the same glibc floor as a release.
+          - arch: amd64
+            cpu: x86_64
+            os: ubuntu-22.04
+          - arch: arm64
+            cpu: aarch64
+            os: ubuntu-22.04-arm
+    env:
+      GNU: ${{ matrix.cpu }}-unknown-linux-gnu
+      MUSL: ${{ matrix.cpu }}-unknown-linux-musl
+      VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+
+      # Release: the binaries archives built earlier in the same run.
+      - if: inputs.version
+        uses: actions/download-artifact@v8
+        with:
+          pattern: dist-${{ matrix.cpu }}-unknown-linux-*
+          path: dist
+          merge-multiple: true
+      - if: inputs.version
+        name: Unpack the release binaries
+        run: |
+          for target in "$GNU" "$MUSL"; do
+            tar -xzf "dist/wattch-$VERSION-$target.tar.gz" -C dist
+          done
+          echo "GNU_BIN=$PWD/dist/wattch-$VERSION-$GNU/bin" >> "$GITHUB_ENV"
+          echo "MUSL_BIN=$PWD/dist/wattch-$VERSION-$MUSL/bin" >> "$GITHUB_ENV"
+
+      # No version (pull request or manual run): build the binaries from this commit.
+      - if: ${{ !inputs.version }}
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.cpu }}-unknown-linux-musl
+      - if: ${{ !inputs.version }}
+        uses: Swatinem/rust-cache@v2
+      - if: ${{ !inputs.version }}
+        name: Build the binaries
+        run: |
+          for target in "$GNU" "$MUSL"; do
+            cargo build --release --locked --target "$target" \
+              -p wattch-powerd -p wattch-cli -p wattch-testd -p wattch-mcp
+          done
+          echo "GNU_BIN=$PWD/target/$GNU/release" >> "$GITHUB_ENV"
+          echo "MUSL_BIN=$PWD/target/$MUSL/release" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version: stable
+          cache: false
+      - run: go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.49.2
+      - name: Build the packages
+        env:
+          PKG_VERSION: ${{ inputs.version }}
+          PKG_ARCH: ${{ matrix.arch }}
+        run: packaging/build-packages.sh "$GNU_BIN" "$MUSL_BIN" packages
+      - name: Install, run and remove each package in a container
+        run: packaging/test-packages.sh packages
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist-packages-${{ matrix.arch }}
+          path: packages/*
+          if-no-files-found: error

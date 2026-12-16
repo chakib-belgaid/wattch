@@ -1,0 +1,113 @@
+# The Wattch system package: .deb, .rpm and .apk from one description
+# (ADR 0006, section 7). Built by packaging/build-packages.sh with nFPM,
+# https://nfpm.goreleaser.com. The ${...} values come from that script, which
+# runs nFPM from the repository root, so the other paths are relative to it.
+#
+# The package installs the four binaries and the service definition, creates
+# the `wattch` group, and grants access to nobody: the daemon socket stays
+# root-only until an administrator opens it
+# (docs/getting-started/installation.md, "Let a user measure").
+
+name: wattch
+arch: ${PKG_ARCH}
+platform: linux
+version: ${PKG_VERSION}
+release: "1"
+section: utils
+priority: optional
+maintainer: Mohammed Chakib Belgaid
+homepage: https://chakibbelgaid.com/wattch/
+license: Apache-2.0
+description: |-
+  Energy measurement daemon and command line.
+  wattch-powerd reads raw energy counters (RAPL, NVML) with privilege and
+  serves them on a local socket. wattch, wattch-mcp and the language clients
+  measure through that socket without privilege. wattch-testd is a
+  deterministic daemon for tests.
+
+contents:
+  # deb and rpm get the glibc build, apk the static musl build.
+  - src: ${BIN_DIR}/wattch
+    expand: true
+    dst: /usr/bin/wattch
+    file_info: {mode: 0755}
+  - src: ${BIN_DIR}/wattch-powerd
+    expand: true
+    dst: /usr/bin/wattch-powerd
+    file_info: {mode: 0755}
+  - src: ${BIN_DIR}/wattch-testd
+    expand: true
+    dst: /usr/bin/wattch-testd
+    file_info: {mode: 0755}
+  - src: ${BIN_DIR}/wattch-mcp
+    expand: true
+    dst: /usr/bin/wattch-mcp
+    file_info: {mode: 0755}
+  - src: README.md
+    dst: /usr/share/doc/wattch/README.md
+    file_info: {mode: 0644}
+  - src: LICENSE
+    dst: /usr/share/doc/wattch/LICENSE
+    file_info: {mode: 0644}
+
+  # systemd, for deb and rpm. The service file is the one in packaging/ with
+  # the binary path changed from /usr/local/bin to /usr/bin.
+  - src: ${STAGE}/wattch-powerd.service
+    expand: true
+    dst: /usr/lib/systemd/system/wattch-powerd.service
+    file_info: {mode: 0644}
+    packager: deb
+  - src: packaging/wattch-powerd.socket
+    dst: /usr/lib/systemd/system/wattch-powerd.socket
+    file_info: {mode: 0644}
+    packager: deb
+  - src: packaging/wattch-powerd.tmpfiles
+    dst: /usr/share/doc/wattch/examples/wattch-powerd.tmpfiles
+    file_info: {mode: 0644}
+    packager: deb
+  - src: ${STAGE}/wattch-powerd.service
+    expand: true
+    dst: /usr/lib/systemd/system/wattch-powerd.service
+    file_info: {mode: 0644}
+    packager: rpm
+  - src: packaging/wattch-powerd.socket
+    dst: /usr/lib/systemd/system/wattch-powerd.socket
+    file_info: {mode: 0644}
+    packager: rpm
+  - src: packaging/wattch-powerd.tmpfiles
+    dst: /usr/share/doc/wattch/examples/wattch-powerd.tmpfiles
+    file_info: {mode: 0644}
+    packager: rpm
+
+  # OpenRC, for Alpine.
+  - src: packaging/wattch-powerd.initd
+    dst: /etc/init.d/wattch-powerd
+    file_info: {mode: 0755}
+    packager: apk
+  - src: packaging/wattch-powerd.confd
+    dst: /etc/conf.d/wattch-powerd
+    type: config|noreplace
+    file_info: {mode: 0644}
+    packager: apk
+
+overrides:
+  deb:
+    depends:
+      - libc6 (>= ${GLIBC_MIN})
+      - libgcc-s1
+    scripts:
+      postinstall: packaging/scripts/systemd-postinstall.sh
+      preremove: packaging/scripts/systemd-preremove.sh
+      postremove: packaging/scripts/systemd-postremove.sh
+  rpm:
+    depends:
+      - glibc >= ${GLIBC_MIN}
+      - libgcc
+    scripts:
+      postinstall: packaging/scripts/systemd-postinstall.sh
+      preremove: packaging/scripts/systemd-preremove.sh
+      postremove: packaging/scripts/systemd-postremove.sh
+  apk:
+    scripts:
+      postinstall: packaging/scripts/alpine-postinstall.sh
+      preremove: packaging/scripts/alpine-preremove.sh
