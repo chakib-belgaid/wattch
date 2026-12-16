@@ -763,7 +763,8 @@
 
 .archZones {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  /* Two of the five map columns are privileged. */
+  grid-template-columns: 2fr 3fr;
   font-family: var(--home-mono);
   font-size: 0.7rem;
   letter-spacing: 0.03em;
@@ -789,7 +790,7 @@
 .archGrid {
   position: relative;
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 2.5rem;
   padding: 1.5rem 1.25rem;
 }
@@ -800,7 +801,7 @@
   top: 0;
   bottom: 0;
   left: 0;
-  width: 50%;
+  width: 40%;
   background: repeating-linear-gradient(135deg, transparent 0 7px, var(--home-grid) 7px 8px);
   opacity: 0.55;
   pointer-events: none;
@@ -813,7 +814,7 @@
   min-width: 0;
 }
 
-.archColumn:not([data-column='consumers'])::after {
+.archColumn:not([data-column='results'])::after {
   content: '→';
   position: absolute;
   top: 50%;
@@ -908,10 +909,12 @@
 }
 
 .boundary {
+  /* Between columns 2 and 3. With five equal columns, 1.25rem padding and a
+     2.5rem gap, that gap's centre is exactly 40% of the grid's width. */
   position: absolute;
   top: 0;
   bottom: 0;
-  left: 50%;
+  left: 40%;
   width: 0;
   border-left: 2px solid var(--home-text);
   opacity: 0.8;
@@ -1688,7 +1691,8 @@
   }
 
   .archColumn[data-column='spine'],
-  .archColumn[data-column='consumers'] {
+  .archColumn[data-column='clients'],
+  .archColumn[data-column='results'] {
     order: 3;
   }
 

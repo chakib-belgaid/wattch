@@ -43,3 +43,24 @@
 [data-theme='dark'] img[src$='#gh-light-mode-only'] {
   display: none;
 }
+
+/* Release number in the navbar (docusaurus.config.ts): a small monospace
+   pill, like the version label of other documentation sites. */
+.navbar__link.navbar-version {
+  margin: 0 0.25rem;
+  padding: 0.1rem 0.55rem;
+  border: 1px solid var(--ifm-color-emphasis-300);
+  border-radius: 999px;
+  font-family: var(--ifm-font-family-monospace);
+  font-size: 0.8rem;
+  font-weight: 500;
+}
+
+.navbar__link.navbar-version:hover {
+  border-color: var(--ifm-color-primary);
+}
+
+/* In the mobile menu it is an ordinary entry. */
+.menu__link.navbar-version {
+  font-family: var(--ifm-font-family-monospace);
+}
