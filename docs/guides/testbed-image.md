@@ -84,6 +84,18 @@ Captures written under `/data` can be read on any computer once the stick is
 back. The clients work as anywhere else; for example, install `pywattch` in a
 virtual environment and use the [Python client](./python-client.md).
 
+### If Secure Boot refuses the stick
+
+Firmware and Windows updates revoke old bootloaders, so the message tells you
+what to do:
+
+- `SBAT self-check failed`: the stick carries an old shim. The 0.6.2 image
+  does; write a newer image.
+- `Verification failed: (0x1A) Security Violation`: the machine can require a
+  newer GRUB than Ubuntu 24.04 ships. Turn Secure Boot off for the session.
+  If Windows on that machine uses BitLocker, have its recovery key at hand
+  first: changing Secure Boot can make Windows ask for it.
+
 ## Defaults to know about
 
 - **The `wattch` user is root-equivalent.** It has no password, logs in with
