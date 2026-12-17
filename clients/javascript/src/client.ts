@@ -30,7 +30,7 @@ import {
 } from "./messages.js";
 
 /** Version sent in HelloRequest.client_version; kept equal to package.json. */
-export const CLIENT_VERSION = "0.6.2";
+export const CLIENT_VERSION = "0.6.3";
 
 // Fine-grained RAPL energy counters are a documented side channel (PLATYPUS,
 // CVE-2020-8694); wattch-powerd's socket -- not the RAPL files -- is the

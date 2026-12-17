@@ -24,6 +24,12 @@ How versions work:
 
 ## Unreleased
 
+## 0.6.3 — 2026-12-17
+
+Protocol 0.4.0 (unchanged).
+[Release](https://github.com/chakib-belgaid/wattch/releases/tag/v0.6.3) ·
+[Diff](https://github.com/chakib-belgaid/wattch/compare/v0.6.2...v0.6.3)
+
 ### Added
 
 - Website: the navigation bar shows the current release number, linked to

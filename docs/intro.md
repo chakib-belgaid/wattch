@@ -30,7 +30,7 @@ behaviour, scheduling effects, idle recovery, and AI-specific spans such as
 requests, tokens, tool calls and agent steps.
 
 :::info Status
-Wattch **0.6.2**, wire protocol **v0.4**, active development. The backends
+Wattch **0.6.3**, wire protocol **v0.4**, active development. The backends
 (`linux-rapl`, `linux-perf-rapl`, `nvidia-nvml`, `apple-powermetrics`, Linux OS
 telemetry, `synthetic`), the `wattch` CLI, `wattch-mcp`, `pywattch`, and the
 Java, JavaScript and Go clients work end to end.

@@ -31,7 +31,7 @@ from ._messages import (
 )
 from .errors import WattchConnectionError, WattchDaemonError, WattchProtocolError
 
-__version__ = "0.6.2"
+__version__ = "0.6.3"
 
 # Fine-grained RAPL energy counters are a documented side channel (PLATYPUS,
 # CVE-2020-8694); wattch-powerd's socket -- not the RAPL files -- is the

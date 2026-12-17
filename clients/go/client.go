@@ -15,7 +15,7 @@ import (
 
 const (
 	// Version is the gowattch client version sent in the HelloRequest.
-	Version = "0.6.2"
+	Version = "0.6.3"
 	// DefaultClientName is the client name sent in the HelloRequest when
 	// none is configured.
 	DefaultClientName = "gowattch"
