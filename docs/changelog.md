@@ -24,6 +24,12 @@ How versions work:
 
 ## Unreleased
 
+## 0.6.3 — 2026-12-17
+
+Protocol 0.4.0 (unchanged).
+[Release](https://github.com/chakib-belgaid/wattch/releases/tag/v0.6.3) ·
+[Diff](https://github.com/chakib-belgaid/wattch/compare/v0.6.2...v0.6.3)
+
 ### Added
 
 - Website: the navigation bar shows the current release number, linked to
@@ -35,6 +41,13 @@ How versions work:
   unprivileged side is split into **Clients**, which read samples over the
   protocol, and **Results and tools**, which take the energy record after
   the run.
+
+### Fixed
+
+- The testbed image boots again with Secure Boot on machines that installed
+  the 2024 bootloader revocations (Windows Update ships them). The 0.6.2
+  image carried an old signed shim (15.4), and those machines stop with
+  `SBAT self-check failed`. The image now carries the current one (15.8).
 
 ## 0.6.2 — 2026-12-16
 
