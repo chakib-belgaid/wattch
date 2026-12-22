@@ -509,7 +509,31 @@ def _summarize_null(trials: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def _unanimous_pairs(report: dict[str, Any]) -> bool:
+    """Compare strictly in joules, skipping incomplete blocks as compare does."""
+    # b_lower_pairs == 0 cannot distinguish A wins from ties. Reconstruct the
+    # two B - A differences in each balanced block from the logged runs.
+    runs = report["runs"]
+    differences = []
+    for i in range(0, len(runs), 4):
+        block = runs[i:i + 4]
+        if len(block) != 4 or any(
+            r["exit_code"] != 0 or r["validity"] == "INVALID"
+            or r["drift_adjusted"]["impact_j"] is None
+            for r in block
+        ):
+            continue
+        a = [r["drift_adjusted"]["impact_j"] for r in block if r["arm"] == "a"]
+        b = [r["drift_adjusted"]["impact_j"] for r in block if r["arm"] == "b"]
+        differences.extend(bj - aj for aj, bj in zip(a, b))
+    return (
+        0 < len(differences) == report["delta"]["total_pairs"]
+        and (all(d > 0 for d in differences) or all(d < 0 for d in differences))
+    )
+
+
 def _summarize_aa(trials: list[dict[str, Any]]) -> dict[str, Any]:
+    arms = [t["report"]["summary"][arm] for t in trials for arm in ("a", "b")]
     valid = [
         t["report"]
         for t in trials
@@ -518,13 +542,6 @@ def _summarize_aa(trials: list[dict[str, Any]]) -> dict[str, Any]:
     ]
     deltas_w = [r["delta"]["impact_w"] for r in valid]
     deltas_j = [r["delta"]["impact_j"] for r in valid]
-    # Every pair pointing the same way reads as a real effect to a user.
-    unanimous = sum(
-        1
-        for r in valid
-        if r["delta"]["total_pairs"] > 0
-        and r["delta"]["b_lower_pairs"] in (0, r["delta"]["total_pairs"])
-    )
     return {
         "n": len(trials),
         "n_valid_comparisons": len(valid),
@@ -533,9 +550,9 @@ def _summarize_aa(trials: list[dict[str, Any]]) -> dict[str, Any]:
         "max_abs_delta_w": max((abs(d) for d in deltas_w), default=None),
         "median_delta_j": statistics.median(deltas_j) if deltas_j else None,
         "max_abs_delta_j": max((abs(d) for d in deltas_j), default=None),
-        "unanimous_pair_trials": unanimous,
-        "runs_valid": sum(r["summary"]["a"]["valid_count"] + r["summary"]["b"]["valid_count"] for r in valid),
-        "runs_total": sum(r["summary"]["a"]["count"] + r["summary"]["b"]["count"] for r in valid),
+        "unanimous_pair_trials": sum(_unanimous_pairs(r) for r in valid),
+        "runs_valid": sum(arm["valid_count"] for arm in arms),
+        "runs_total": sum(arm["count"] for arm in arms),
     }
 
 

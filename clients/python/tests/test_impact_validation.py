@@ -183,6 +183,66 @@ def test_custom_aa_steady_load_lasts_until_teardown_and_flags_early_exit(monkeyp
     assert summary["n_background_invalid"] == 1
     assert summary["n_valid_comparisons"] == 0
     assert summary["median_delta_w"] is None
+    assert (summary["runs_valid"], summary["runs_total"]) == (8, 8)
+
+
+def _aa_line(*blocks):
+    """ABBA joules in capture order. None marks an INVALID run."""
+    runs = [
+        {"arm": arm, "exit_code": 0, "validity": "INVALID" if j is None else "VALID",
+         "drift_adjusted": {"impact_j": j}}
+        for block in blocks for arm, j in zip("abba", block)
+    ]
+    pairs = [
+        diff for a1, b1, b2, a2 in blocks if None not in (a1, b1, b2, a2)
+        for diff in (b1 - a1, b2 - a2)
+    ]
+    summary = {}
+    for arm in "ab":
+        cohort = [r for r in runs if r["arm"] == arm]
+        summary[arm] = {
+            "count": len(cohort),
+            "valid_count": sum(r["validity"] == "VALID" for r in cohort),
+        }
+    return {
+        "kind": "aa", "condition": "idle",
+        "report": {
+            "comparison_valid": bool(pairs), "runs": runs, "summary": summary,
+            "delta": {
+                "impact_w": 1.0 if pairs else None, "impact_j": 2.0 if pairs else None,
+                "total_pairs": len(pairs), "b_lower_pairs": sum(d < 0 for d in pairs),
+            },
+        },
+    }
+
+
+@pytest.mark.parametrize(("blocks", "expected"), [
+    ([(2, 2, 2, 2)], 0),  # two ties
+    ([(1, 2, 1, 1)], 0),  # A lower and a tie
+    ([(2, 1, 1, 1)], 0),  # B lower and a tie
+    ([(1, 2, 2, 3)], 0),  # opposite directions
+    ([(1, 2, 3, 2)], 1),  # A lower in both pairs, including the reversed pair
+    ([(2, 1, 2, 3)], 1),
+    ([(1, 2, 3, 2), (2, 2, 2, 2)], 0),
+    ([(1, 2, 3, 2), (None, 2, 2, 2)], 1),  # exclude the entire invalid block
+])
+def test_aa_unanimity_requires_strict_agreement_in_every_usable_pair(blocks, expected):
+    counts = v.summarize([_aa_line(*blocks)])["aa"]["idle"]
+    assert counts["unanimous_pair_trials"] == expected
+
+
+def test_aa_counts_all_runs_but_only_scores_valid_comparisons():
+    good = _aa_line((1, 2, 3, 2))
+    bad = _aa_line((1, 2, None, 2))
+    summary = v.summarize([good, bad])
+    counts = summary["aa"]["idle"]
+    assert (counts["n"], counts["n_valid_comparisons"]) == (2, 1)
+    assert (counts["runs_valid"], counts["runs_total"]) == (7, 8)
+    assert counts["median_delta_w"] == 1.0
+    assert "VALID runs 7/8" in v.format_summary(summary)
+    invalid = v.summarize([bad])["aa"]["idle"]
+    assert (invalid["runs_valid"], invalid["runs_total"]) == (3, 4)
+    assert invalid["median_delta_w"] is None
 
 
 def test_summary_scores_coverage_and_overconfident_valid_records():

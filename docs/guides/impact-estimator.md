@@ -306,7 +306,9 @@ For each condition and each estimate (`level`, `drift_adjusted`):
 | `valid_miss_2u` | `VALID` records whose error exceeds two `uncertainty_w`: confident and wrong |
 | `validity`, `reasons` | verdict counts and reason counts, per condition |
 
-`INVALID` records and failed targets are counted but not scored. The estimator does not say what probability `uncertainty_w` stands for, so the harness reports coverage and sets no pass threshold. A/A trials report the median and largest delta, and how many trials had every pair pointing the same way (`unanimous_pair_trials`), which a reader would take for a real effect.
+`INVALID` records and failed targets are counted but not scored. The estimator does not say what probability `uncertainty_w` stands for, so the harness reports coverage and sets no pass threshold.
+
+A/A run counts include both arms of every comparison, even if an entire block was excluded. Only valid comparisons contribute to the median and largest absolute delta. A trial counts toward `unanimous_pair_trials` only if every usable pair strictly favors the same arm in joules. A tie breaks unanimity.
 
 `replay` re-estimates every logged null trial from its raw observation with the estimator and model you have now. This is how two estimators are compared on the same measurements: freeze one `trials.jsonl`, then replay it after each change. A/A trials are not replayed, because `compare` logs its report and not the observations behind it.
 
