@@ -289,8 +289,12 @@ python -m pywattch.impact.validation replay runs/null-baseline/trials.jsonl
 
 With the defaults (30 null trials per condition, 5 A/A trials per condition of 2 ABBA blocks each) a campaign takes about 25 minutes. `run` writes two files:
 
-- `trials.jsonl`: a header line (seed, configuration, estimator version, model digest, host), then one line per trial with the record, the background phases with the offset at which each one really started, and for null trials the raw `RunObservation`.
+- `trials.jsonl` contains a campaign header and a line per trial with the record, the timing of each background worker and, for null trials, the raw `RunObservation`.
 - `summary.json`: the scores below, also printed as text.
+
+In log schema 2, null-trial worker times are relative to the acknowledgement of `TARGET_SPAWN`. The harness records the end just before requesting `TARGET_EXIT`. Each pulse must start and finish inside this interval. A step must start inside it and stay active through recovery. Steady workers run from before capture until teardown, including the entire A/A comparison for custom commands.
+
+If any worker misses its window or exits early, the harness keeps the trial and counts it in `n_background_invalid`. It excludes the trial from scores, including on replay. The same applies to non-idle trials from schema 1 logs, which lack worker timing evidence.
 
 For each condition and each estimate (`level`, `drift_adjusted`):
 

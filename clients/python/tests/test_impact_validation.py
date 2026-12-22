@@ -54,31 +54,135 @@ def test_plan_is_seeded_and_covers_every_trial():
     assert sum(t.kind == "aa" for t in plan) == 4
 
 
-def test_background_phases_are_timed_against_the_run_windows():
-    assert v.background_phases("idle", pre_s=3.0, target_s=4.0) == []
-    assert v.background_phases("steady", pre_s=3.0, target_s=4.0) == [v.BackgroundPhase(None, None)]
-    # A step starts inside the target window and never ends.
-    assert v.background_phases("step", pre_s=3.0, target_s=4.0) == [v.BackgroundPhase(5.0, None)]
-    # A pulse starts and ends inside the target window (3.0 s to 7.0 s).
-    (pulse,) = v.background_phases("pulse", pre_s=3.0, target_s=4.0)
-    assert 3.0 < pulse.start_s and pulse.start_s + pulse.duration_s < 7.0
+def test_background_phases_are_relative_to_target_start():
+    assert v.background_phases("idle", target_s=4.0) == []
+    assert v.background_phases("steady", target_s=4.0) == [v.BackgroundPhase(None, None)]
+    assert v.background_phases("step", target_s=4.0) == [v.BackgroundPhase(2.0, None)]
+    assert v.background_phases("pulse", target_s=4.0) == [v.BackgroundPhase(1.0, 2.0)]
     with pytest.raises(ValueError):
-        v.background_phases("bogus", pre_s=3.0, target_s=4.0)
+        v.background_phases("bogus", target_s=4.0)
 
 
-def test_background_starts_timed_workers_and_stops_them_all():
-    cfg = v.CampaignConfig(bg_workers=2, bg_wake_hz=50.0, bg_duty=0.0)
-    phases = [v.BackgroundPhase(None, None), v.BackgroundPhase(0.1, None), v.BackgroundPhase(60.0, None)]
-    with v._Background(phases, cfg, lifetime_s=30.0) as background:
-        background.arm()
-        time.sleep(0.3)
-        procs = list(background._procs)
-        assert len(procs) == 4 and all(p.poll() is None for p in procs)
-        log = background.log()
+@pytest.mark.parametrize("interval", [False, True])
+def test_timed_loads_wait_for_capture_and_log_actual_activity(tmp_path, monkeypatch, interval):
+    from conftest import FakeDaemon
+    from pywattch.impact.runner import WattchClient
+
+    # Setup takes longer than the requested target. A pre-capture timer
+    # would put both phases in the pre-window or earlier.
+    original = WattchClient.start_capture
+
+    def slow_capture(*args, **kwargs):
+        time.sleep(0.25)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(WattchClient, "start_capture", slow_capture)
+    cfg = v.CampaignConfig(
+        conditions=("step", "pulse"), null_repeats=1, aa_trials=0, bg_workers=2,
+        pre_s=0.03, target_s=0.2, post_s=0.03, settle_s=0, cooldown_s=0,
+    )
+    source = PACKAGE_ENERGY
+    if interval:
+        source = {
+            **PACKAGE_ENERGY, "kind": "CPU_POWER", "temporality": "INTERVAL_AVERAGE",
+            "unit": "MILLIWATT", "source_path": "cpu/package/0/power",
+            "nominal_period_ns": 200_000_000,
+        }
+    daemon = FakeDaemon(descriptors=[source])
+    try:
+        summary = v.run_campaign(cfg, tmp_path, socket_path=daemon.socket_path)
+    finally:
+        daemon.close()
+
+    for trial in v.read_log(tmp_path / "trials.jsonl")[1:]:
+        assert summary["null"][trial["condition"]]["n_usable"] == 1
+        assert len(trial["background"]) == cfg.bg_workers
+        for worker in trial["background"]:
+            assert worker["valid"]
+            assert worker["start_s"] <= worker["started_at_s"] < worker["target_end_s"]
+            assert worker["target_end_s"] <= trial["observation"]["target_duration_s"]
+            if trial["condition"] == "pulse":
+                assert worker["started_at_s"] < worker["stopped_at_s"] <= worker["target_end_s"]
+            else:
+                assert worker["stopped_at_s"] is None
+
+    # Keep raw observations available for replay without scoring a missed phase.
+    lines = v.read_log(tmp_path / "trials.jsonl")
+    lines[1]["background"][0]["valid"] = False
+    replayed = v.summarize(v.replay(lines, ImpactEstimator()))
+    assert replayed["null"][lines[1]["condition"]]["n_usable"] == 0
+
+
+def test_background_rejects_missing_late_and_overrunning_workers():
+    cfg = v.CampaignConfig(bg_workers=1, bg_duty=0.0)
+    phases = [
+        v.BackgroundPhase(60.0, None),  # never starts
+        v.BackgroundPhase(0.1, None),  # starts in post
+        v.BackgroundPhase(0.0, 0.1),   # ends in post
+        v.BackgroundPhase(0.0, 60.0),  # still running at teardown
+    ]
+    with v._Background(phases, cfg) as background:
+        procs = [w.proc for w in background._workers]
+        background.boundary("TARGET_SPAWN")
+        time.sleep(0.04)
+        background.boundary("TARGET_EXIT")
+        time.sleep(0.16)
     assert all(p.poll() is not None for p in procs)
-    assert log[0]["started_at_s"] <= 0.0  # ambient: already running when the run starts
-    assert 0.1 <= log[1]["started_at_s"] < 0.3
-    assert log[2]["started_at_s"] is None  # never reached
+    missing, late, overrun, unfinished = background.log
+    assert missing["started_at_s"] is None
+    assert late["started_at_s"] > late["target_end_s"]
+    assert overrun["stopped_at_s"] > overrun["target_end_s"]
+    assert unfinished["stopped_at_s"] is None
+    for worker in background.log:
+        line = {**_null_line("pulse", 2, 1), "background": [worker]}
+        counts = v.summarize([line])["null"]["pulse"]
+        assert counts["n_background_invalid"] == 1
+        assert counts["n_usable"] == counts["level"]["n_estimates"] == 0
+
+
+def test_steady_workers_are_stopped_when_capture_fails():
+    with pytest.raises(RuntimeError, match="failed capture"):
+        with v._Background([v.BackgroundPhase(None, None)], v.CampaignConfig()) as background:
+            proc = background._workers[0].proc
+            assert proc.poll() is None
+            raise RuntimeError("failed capture")
+    assert proc.poll() is not None
+
+
+def test_old_logs_without_worker_evidence_are_not_scored():
+    old = {**_null_line("pulse", 5, 1), "background": [{"started_at_s": None}]}
+    null = v.summarize([old])["null"]["pulse"]
+    assert null["n_usable"] == 0 and null["n_background_invalid"] == 1
+
+
+def test_custom_aa_steady_load_lasts_until_teardown_and_flags_early_exit(monkeypatch):
+    cfg = v.CampaignConfig(aa_cmd="sleep 30", settle_s=0.0, bg_workers=2)
+    spawn = v._spawn_calibration_workers
+    procs = []
+
+    def track(n, hz, duty, duration, **kwargs):
+        assert duration == float("inf")
+        procs.extend(spawn(n, hz, duty, duration, **kwargs))
+        return procs
+
+    def compare(argv):
+        assert argv.count(cfg.aa_cmd) == 2
+        assert all(p.poll() is None for p in procs)
+        procs[1].kill()
+        procs[1].wait()
+        print(json.dumps({"comparison_valid": True, "delta": {"impact_w": 1.0},
+                          "summary": {k: {"count": 4, "valid_count": 4} for k in "ab"}}))
+        return 0
+
+    monkeypatch.setattr(v, "_spawn_calibration_workers", track)
+    monkeypatch.setattr(v.impact_cli, "main", compare)
+    line = v._run_aa_trial(v.Trial("aa", "steady", 0), cfg, 0, None, None)
+    assert all(p.poll() is not None for p in procs)
+    assert [w["valid"] for w in line["background"]] == [True, False]
+    summary = v.summarize([line])["aa"]["steady"]
+    assert summary["n_background_invalid"] == 1
+    assert summary["n_valid_comparisons"] == 0
+    assert summary["median_delta_w"] is None
 
 
 def test_summary_scores_coverage_and_overconfident_valid_records():

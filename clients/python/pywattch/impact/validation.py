@@ -31,7 +31,6 @@ import shutil
 import statistics
 import subprocess
 import sys
-import threading
 import time
 from collections import Counter
 from dataclasses import asdict, dataclass
@@ -45,7 +44,7 @@ from .model import LocalKnnBackgroundModel
 from .runner import ImpactRunner, _spawn_calibration_workers
 from .schema import BackgroundSlice, ImpactRecord, RestFeatures, RunObservation
 
-LOG_SCHEMA_VERSION = 1
+LOG_SCHEMA_VERSION = 2
 CONDITIONS = ("idle", "steady", "step", "pulse")
 # A/A trials span several runs, so a background change timed against one run has no meaning.
 AA_CONDITIONS = ("idle", "steady")
@@ -75,12 +74,26 @@ class CampaignConfig:
 class BackgroundPhase:
     """One block of background workers.
 
-    `start_s` is seconds after the run starts; `None` means the workers are already
-    running before it. `duration_s` of `None` means they run until the trial ends.
+    `start_s` is seconds after the target starts. `None` means the workers are
+    already running before capture. A missing duration means until teardown.
     """
 
     start_s: float | None
     duration_s: float | None
+
+    def matches_window(
+        self, start: float | None, stop: float | None, target_end: float | None, running: bool
+    ) -> bool:
+        """Check worker times relative to the beginning of the target or comparison."""
+        if start is None or target_end is None:
+            return False
+        if self.start_s is None:
+            return start <= 0 and running
+        if not 0 <= start < target_end:
+            return False
+        if self.duration_s is None:
+            return running
+        return stop is not None and start < stop <= target_end
 
 
 @dataclass(frozen=True)
@@ -90,18 +103,18 @@ class Trial:
     repeat: int
 
 
-def background_phases(condition: str, *, pre_s: float, target_s: float) -> list[BackgroundPhase]:
-    """Background schedule of one condition, timed against the run's own windows."""
+def background_phases(condition: str, *, target_s: float) -> list[BackgroundPhase]:
+    """Offsets from the target start, independent of setup time and pre-window length."""
     if condition == "idle":
         return []
     if condition == "steady":
         return [BackgroundPhase(start_s=None, duration_s=None)]
     if condition == "step":
         # Starts mid-target and stays: the post window sees it, the pre window does not.
-        return [BackgroundPhase(start_s=pre_s + 0.5 * target_s, duration_s=None)]
+        return [BackgroundPhase(start_s=0.5 * target_s, duration_s=None)]
     if condition == "pulse":
         # Starts and ends inside the target window: pre and post both miss it.
-        return [BackgroundPhase(start_s=pre_s + 0.25 * target_s, duration_s=0.5 * target_s)]
+        return [BackgroundPhase(start_s=0.25 * target_s, duration_s=0.5 * target_s)]
     raise ValueError(f"unknown condition {condition!r} (expected one of {CONDITIONS})")
 
 
@@ -122,83 +135,104 @@ def plan_trials(cfg: CampaignConfig) -> list[Trial]:
     return trials
 
 
-class _Background:
-    """Runs the background workers of one trial and always stops them on exit."""
+@dataclass
+class _Worker:
+    phase: BackgroundPhase
+    proc: subprocess.Popen[bytes]
+    started: float | None = None
 
-    def __init__(self, phases: Sequence[BackgroundPhase], cfg: CampaignConfig, lifetime_s: float):
-        self._phases = list(phases)
+    def release(self, deadline: float) -> None:
+        assert self.proc.stdin is not None
+        try:
+            self.proc.stdin.write(f"{deadline!r}\n".encode())
+            self.proc.stdin.flush()
+        except BrokenPipeError:
+            pass  # The missing start is recorded at teardown.
+
+
+class _Background:
+    """Prewarm workers, release them at measured milestones and verify their activity."""
+
+    def __init__(self, phases: Sequence[BackgroundPhase], cfg: CampaignConfig):
+        self._phases = phases
         self._cfg = cfg
-        self._lifetime_s = lifetime_s
-        self._procs: list[subprocess.Popen[bytes]] = []
-        self._spawned_at: dict[int, float] = {}
-        self._lock = threading.Lock()
-        self._cancel = threading.Event()
-        self._thread: threading.Thread | None = None
+        self._workers: list[_Worker] = []
         self._t0: float | None = None
+        self._target_end: float | None = None
+        self.log: list[dict[str, Any]] = []
 
     def __enter__(self) -> _Background:
-        for index, phase in enumerate(self._phases):
-            if phase.start_s is None:
-                self._spawn(index, phase)
+        try:
+            for phase in self._phases:
+                procs = _spawn_calibration_workers(
+                    self._cfg.bg_workers, self._cfg.bg_wake_hz, self._cfg.bg_duty,
+                    math.inf if phase.duration_s is None else phase.duration_s,
+                    controlled=True,
+                )
+                self._workers.extend(_Worker(phase, proc) for proc in procs)
+            for worker in self._workers:
+                stream = worker.proc.stdout
+                assert stream is not None
+                if stream.readline() != b"ready\n":
+                    continue
+                if worker.phase.start_s is None:
+                    worker.release(0.0)
+                    started = stream.readline()
+                    if started:
+                        worker.started = float(started)
+        except BaseException:
+            self.__exit__()
+            raise
         return self
 
-    def arm(self) -> None:
-        """Start the clock for the timed phases. Call right before the run starts."""
+    def boundary(self, kind: str) -> None:
+        if kind == "TARGET_EXIT":
+            self._target_end = time.monotonic()
+            return
         self._t0 = time.monotonic()
-        timed = sorted(
-            (phase.start_s, index, phase)
-            for index, phase in enumerate(self._phases)
-            if phase.start_s is not None
-        )
-        if timed:
-            self._thread = threading.Thread(target=self._run_timed, args=(timed,), daemon=True)
-            self._thread.start()
-
-    def _run_timed(self, timed: list[tuple[float, int, BackgroundPhase]]) -> None:
-        assert self._t0 is not None
-        for start_s, index, phase in timed:
-            if self._cancel.wait(max(0.0, self._t0 + start_s - time.monotonic())):
-                return
-            self._spawn(index, phase)
-
-    def _spawn(self, index: int, phase: BackgroundPhase) -> None:
-        duration_s = phase.duration_s if phase.duration_s is not None else self._lifetime_s
-        procs = _spawn_calibration_workers(
-            self._cfg.bg_workers, self._cfg.bg_wake_hz, self._cfg.bg_duty, duration_s
-        )
-        with self._lock:
-            self._procs.extend(procs)
-            self._spawned_at[index] = time.monotonic()
-
-    def log(self) -> list[dict[str, Any]]:
-        """Planned phases with the offset at which each one really started (`None` if never)."""
-        with self._lock:
-            spawned_at = dict(self._spawned_at)
-        out = []
-        for index, phase in enumerate(self._phases):
-            at = spawned_at.get(index)
-            out.append(
-                {
-                    "start_s": phase.start_s,
-                    "duration_s": phase.duration_s,
-                    "started_at_s": None if at is None or self._t0 is None else at - self._t0,
-                }
-            )
-        return out
+        for worker in self._workers:
+            if worker.phase.start_s is not None:
+                worker.release(self._t0 + worker.phase.start_s)
 
     def __exit__(self, *_: object) -> None:
-        self._cancel.set()
-        if self._thread is not None:
-            self._thread.join()
-        for proc in self._procs:
-            if proc.poll() is None:
-                proc.terminate()
-        for proc in self._procs:
+        # Keep steady and step loads alive through the post window, regardless
+        # of command length. Check for early exits before stopping any worker.
+        alive = [worker.proc.poll() is None for worker in self._workers]
+        for worker in self._workers:
+            worker.proc.terminate()
+
+        def offset(stamp: float | None) -> float | None:
+            return None if stamp is None or self._t0 is None else stamp - self._t0
+
+        end = offset(self._target_end)
+        for worker, running in zip(self._workers, alive):
             try:
-                proc.wait(timeout=2.0)
+                output, _ = worker.proc.communicate(timeout=2.0)
             except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait(timeout=2.0)
+                worker.proc.kill()
+                output, _ = worker.proc.communicate()
+            phase = worker.phase
+            stamps = output.splitlines()
+            if phase.start_s is not None and stamps:
+                worker.started = float(stamps.pop(0))
+            start = offset(worker.started)
+            stop = offset(float(stamps[0])) if stamps else None
+            self.log.append({
+                "start_s": phase.start_s,
+                "duration_s": phase.duration_s,
+                "started_at_s": start,
+                "stopped_at_s": stop,
+                "target_end_s": end,
+                "running_at_teardown": running,
+                "valid": phase.matches_window(start, stop, end, running),
+            })
+
+
+def _background_ok(trial: dict[str, Any]) -> bool:
+    if trial["condition"] == "idle":
+        return True
+    workers = trial.get("background")
+    return bool(workers) and all(w.get("valid", False) for w in workers)
 
 
 class _ObservationRecorder:
@@ -261,13 +295,11 @@ def _run_null_trial(
     runner: ImpactRunner, recorder: _ObservationRecorder, trial: Trial, cfg: CampaignConfig, index: int
 ) -> dict[str, Any]:
     command = _null_command(cfg.target_s)
-    phases = background_phases(trial.condition, pre_s=cfg.pre_s, target_s=cfg.target_s)
-    lifetime_s = cfg.settle_s + cfg.pre_s + cfg.target_s + cfg.post_s + 30.0
+    phases = background_phases(trial.condition, target_s=cfg.target_s)
     started = _utc_now()
     recorder.last = None
-    with _Background(phases, cfg, lifetime_s) as background:
+    with _Background(phases, cfg) as background:
         time.sleep(cfg.settle_s)
-        background.arm()
         result = runner.run_command(
             command,
             run_id=f"null-{index:04d}-{trial.condition}",
@@ -275,8 +307,8 @@ def _run_null_trial(
             post_s=cfg.post_s,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
+            on_target_boundary=background.boundary if phases else None,
         )
-        background_log = background.log()
     return {
         "kind": "null",
         "index": index,
@@ -285,7 +317,7 @@ def _run_null_trial(
         "truth_impact_w": 0.0,
         "started_utc": started,
         "command": command,
-        "background": background_log,
+        "background": background.log,
         "exit_code": result.exit_code,
         "cgroup_path": result.cgroup_path,
         "record": result.record.to_dict(),
@@ -303,18 +335,16 @@ def _run_aa_trial(
     argv += ["--cmd-a", command, "--cmd-b", command]
     argv += ["--model", str(model_path)] if model_path is not None else ["--no-model"]
 
-    phases = background_phases(trial.condition, pre_s=cfg.pre_s, target_s=cfg.aa_target_s)
-    per_run_s = cfg.pre_s + cfg.aa_target_s + cfg.post_s + 5.0
-    lifetime_s = cfg.settle_s + 4 * cfg.aa_blocks * per_run_s + 60.0
+    phases = background_phases(trial.condition, target_s=cfg.aa_target_s)
     started = _utc_now()
     captured = io.StringIO()
-    with _Background(phases, cfg, lifetime_s) as background:
+    with _Background(phases, cfg) as background:
         time.sleep(cfg.settle_s)
-        background.arm()
+        background.boundary("TARGET_SPAWN")
         # `compare` is run through its CLI entry point so the shipped statistics are tested.
         with contextlib.redirect_stdout(captured):
             exit_code = impact_cli.main(argv)
-        background_log = background.log()
+        background.boundary("TARGET_EXIT")
     return {
         "kind": "aa",
         "index": index,
@@ -323,7 +353,7 @@ def _run_aa_trial(
         "truth_delta_w": 0.0,
         "started_utc": started,
         "command": command,
-        "background": background_log,
+        "background": background.log,
         "exit_code": exit_code,
         "report": json.loads(captured.getvalue()),
     }
@@ -463,7 +493,8 @@ def _score_estimate(usable: list[dict[str, Any]], name: str) -> dict[str, Any]:
 
 def _summarize_null(trials: list[dict[str, Any]]) -> dict[str, Any]:
     usable = [
-        t for t in trials if t["exit_code"] == 0 and t["record"]["validity"] != "INVALID"
+        t for t in trials
+        if t["exit_code"] == 0 and t["record"]["validity"] != "INVALID" and _background_ok(t)
     ]
     reasons: Counter[str] = Counter()
     for trial in trials:
@@ -471,6 +502,7 @@ def _summarize_null(trials: list[dict[str, Any]]) -> dict[str, Any]:
     return {
         "n": len(trials),
         "n_usable": len(usable),
+        "n_background_invalid": sum(not _background_ok(t) for t in trials),
         "validity": dict(Counter(t["record"]["validity"] for t in trials)),
         "reasons": dict(reasons),
         **{name: _score_estimate(usable, name) for name in ESTIMATES},
@@ -481,7 +513,8 @@ def _summarize_aa(trials: list[dict[str, Any]]) -> dict[str, Any]:
     valid = [
         t["report"]
         for t in trials
-        if t["report"]["comparison_valid"] and t["report"]["delta"]["impact_w"] is not None
+        if _background_ok(t) and t["report"]["comparison_valid"]
+        and t["report"]["delta"]["impact_w"] is not None
     ]
     deltas_w = [r["delta"]["impact_w"] for r in valid]
     deltas_j = [r["delta"]["impact_j"] for r in valid]
@@ -495,6 +528,7 @@ def _summarize_aa(trials: list[dict[str, Any]]) -> dict[str, Any]:
     return {
         "n": len(trials),
         "n_valid_comparisons": len(valid),
+        "n_background_invalid": sum(not _background_ok(t) for t in trials),
         "median_delta_w": statistics.median(deltas_w) if deltas_w else None,
         "max_abs_delta_w": max((abs(d) for d in deltas_w), default=None),
         "median_delta_j": statistics.median(deltas_j) if deltas_j else None,
@@ -542,7 +576,10 @@ def format_summary(summary: dict[str, Any]) -> str:
         out.append("null target (true impact = 0 W)")
     for condition, s in summary["null"].items():
         validity = "  ".join(f"{k}={v}" for k, v in sorted(s["validity"].items()))
-        out.append(f"  {condition:<7} n={s['n']} usable={s['n_usable']}  {validity}")
+        out.append(
+            f"  {condition:<7} n={s['n']} usable={s['n_usable']}"
+            f" background_invalid={s['n_background_invalid']}  {validity}"
+        )
         for name in ESTIMATES:
             e = s[name]
             out.append(
@@ -560,6 +597,7 @@ def format_summary(summary: dict[str, Any]) -> str:
     for condition, s in summary["aa"].items():
         out.append(
             f"  {condition:<7} n={s['n']} valid={s['n_valid_comparisons']}"
+            f" background_invalid={s['n_background_invalid']}"
             f"  median delta {_fmt(s['median_delta_w'])} W ({_fmt(s['median_delta_j'])} J)"
             f"  max|delta| {_fmt(s['max_abs_delta_w'], '.3f')} W"
             f"  unanimous pairs {s['unanimous_pair_trials']}/{s['n_valid_comparisons']}"
