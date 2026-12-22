@@ -159,7 +159,9 @@ for d in "$BL"/*.deb; do dpkg-deb -x "$d" "$BL/x"; done
 ( cd "$ROOTFS/boot"
   [ -e vmlinuz ]    || ln -sf "$(ls vmlinuz-* | sort -V | tail -1)" vmlinuz
   [ -e initrd.img ] || ln -sf "$(ls initrd.img-* | sort -V | tail -1)" initrd.img )
-SHIM="$(ls "$BL"/x/usr/lib/shim/shimx64.efi.signed* | sort | tail -1)"
+# The package ships two signed shims: .latest, and .previous, an old one (15.4) that
+# SBAT revocations refuse. Windows installs those, so name the file: a glob can pick .previous.
+SHIM="$BL/x/usr/lib/shim/shimx64.efi.signed.latest"
 MM="$(ls "$BL"/x/usr/lib/shim/mmx64.efi* | head -1)"
 GRUB="$BL/x/usr/lib/grub/x86_64-efi-signed/grubx64.efi.signed"
 for f in "$SHIM" "$MM" "$GRUB"; do [ -f "$f" ] || { echo "bootloader file missing: $f"; exit 1; }; done
