@@ -375,10 +375,19 @@ def run_campaign(
     model_path: Path | None = None,
     progress: TextIO | None = None,
 ) -> dict[str, Any]:
-    """Run every trial, append each one to `out_dir/trials.jsonl`, and write `summary.json`."""
+    """Create a fresh trial log and summary without replacing previous evidence."""
     for condition in cfg.conditions:
         if condition not in CONDITIONS:
             raise ValueError(f"unknown condition {condition!r} (expected one of {CONDITIONS})")
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    log_path = out_dir / "trials.jsonl"
+    summary_path = out_dir / "summary.json"
+    # Check both before starting and create exclusively to guard concurrent runs.
+    for path in (log_path, summary_path):
+        if path.exists() or path.is_symlink():
+            raise FileExistsError(f"campaign output already exists at {path}")
+
     # Same construction as `wattch-impact run`, so the harness scores what users get.
     estimator = ImpactEstimator(model=model, anchor_gap_tol_w=None)
     recorder = _ObservationRecorder(estimator)
@@ -400,9 +409,8 @@ def run_campaign(
         },
     }
     trials = plan_trials(cfg)
-    out_dir.mkdir(parents=True, exist_ok=True)
     lines: list[dict[str, Any]] = [header]
-    with (out_dir / "trials.jsonl").open("w", encoding="utf-8") as log:
+    with log_path.open("x", encoding="utf-8") as log:
 
         def emit(line: dict[str, Any]) -> None:
             log.write(json.dumps(line) + "\n")
@@ -425,7 +433,8 @@ def run_campaign(
             time.sleep(cfg.cooldown_s)
 
     summary = summarize(lines)
-    (out_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+    with summary_path.open("x", encoding="utf-8") as output:
+        output.write(json.dumps(summary, indent=2) + "\n")
     return summary
 
 
@@ -643,7 +652,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     run = sub.add_parser("run", help="Measure null and A/A trials and log them.")
     run.add_argument("--socket", default=None, help="Daemon socket (default: auto-detect).")
-    run.add_argument("--out", type=Path, default=None, help="Output directory.")
+    run.add_argument("--out", type=Path, default=None, help="Directory without existing campaign files.")
     run.add_argument("--seed", type=int, default=defaults.seed)
     run.add_argument(
         "--conditions",
@@ -718,14 +727,18 @@ def main(argv: list[str] | None = None) -> int:
             f" writing {out_dir}",
             file=sys.stderr,
         )
-        summary = run_campaign(
-            cfg,
-            out_dir,
-            socket_path=args.socket,
-            model=model,
-            model_path=model_path,
-            progress=sys.stderr,
-        )
+        try:
+            summary = run_campaign(
+                cfg,
+                out_dir,
+                socket_path=args.socket,
+                model=model,
+                model_path=model_path,
+                progress=sys.stderr,
+            )
+        except FileExistsError as exc:
+            print(f"{exc}. Choose a new --out directory.", file=sys.stderr)
+            return 2
 
     print(json.dumps(summary, indent=2) if args.format == "json" else format_summary(summary))
     return 0

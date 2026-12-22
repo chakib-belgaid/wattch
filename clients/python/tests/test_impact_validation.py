@@ -267,6 +267,43 @@ def test_summary_scores_coverage_and_overconfident_valid_records():
     assert "cover 1u 25% 2u 50%" in v.format_summary(v.summarize(lines))
 
 
+@pytest.mark.parametrize("names", [
+    ("trials.jsonl",), ("summary.json",), ("trials.jsonl", "summary.json"),
+])
+def test_campaign_rejects_existing_output_before_capture(tmp_path, names):
+    previous = {name: b"original " + name.encode() for name in names}
+    for name, data in previous.items():
+        (tmp_path / name).write_bytes(data)
+    cfg = v.CampaignConfig(conditions=("idle",), null_repeats=1, aa_trials=0, settle_s=0)
+    with pytest.raises(FileExistsError):
+        v.run_campaign(cfg, tmp_path, socket_path=str(tmp_path / "missing.sock"))
+    assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == previous
+
+
+def test_campaign_never_replaces_summary_created_during_run(tmp_path, monkeypatch):
+    path = tmp_path / "summary.json"
+
+    def competing_writer(*args):
+        path.write_text("other campaign")
+        return _null_line("idle", 0.1, 0.1)
+
+    monkeypatch.setattr(v, "_run_null_trial", competing_writer)
+    cfg = v.CampaignConfig(conditions=("idle",), null_repeats=1, aa_trials=0, cooldown_s=0)
+    with pytest.raises(FileExistsError):
+        v.run_campaign(cfg, tmp_path)
+    assert path.read_text() == "other campaign"
+    assert len(v.read_log(tmp_path / "trials.jsonl")) == 2
+
+
+def test_cli_suggests_new_output_directory(tmp_path, capsys):
+    (tmp_path / "trials.jsonl").write_text("previous")
+    rc = v.main(["run", "--out", str(tmp_path), "--no-model", "--null-repeats", "0",
+                 "--aa-trials", "0"])
+    assert rc != 0
+    assert "--out" in capsys.readouterr().err
+    assert (tmp_path / "trials.jsonl").read_text() == "previous"
+
+
 def test_campaign_logs_replayable_observations(tmp_path, capsys):
     from conftest import FakeDaemon
 
