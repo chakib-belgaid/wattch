@@ -31,7 +31,7 @@ What did this software version cause the system to do?
 
 That covers direct energy and runtime, and over time wakeups, C-state behaviour, scheduling effects, idle recovery, and AI-specific spans such as requests, tokens, tool calls and agent steps.
 
-> **Status: v0.6.2, active development.** Protocol v0.4.0 (with daemon-stamped events, milestone-only capture via `--interval-ms 0`, daemon-tracked RAPL `wrap_count`, and per-capture cgroup/C-state telemetry per ADR 0004), the `linux-rapl`, `linux-perf-rapl`, `nvidia-nvml`, `apple-powermetrics`, Linux OS telemetry, and `synthetic` backends, the `wattch` CLI (`sources`, `capture`, `run`, `inspect`, `validate`), `wattch-mcp`, `pywattch`, `wattch-impact`, `wattch-convert`, and the Java, JavaScript and Go clients work end to end. APIs and the wire format may still change before v1.0.
+> **Status: v0.6.3, active development.** Protocol v0.4.0 (with daemon-stamped events, milestone-only capture via `--interval-ms 0`, daemon-tracked RAPL `wrap_count`, and per-capture cgroup/C-state telemetry per ADR 0004), the `linux-rapl`, `linux-perf-rapl`, `nvidia-nvml`, `apple-powermetrics`, Linux OS telemetry, and `synthetic` backends, the `wattch` CLI (`sources`, `capture`, `run`, `inspect`, `validate`), `wattch-mcp`, `pywattch`, `wattch-impact`, `wattch-convert`, and the Java, JavaScript and Go clients work end to end. APIs and the wire format may still change before v1.0.
 
 ### Research heritage
 
@@ -76,7 +76,7 @@ Every tagged release ships all of these at the same version. Pick what you need:
 Release archives exist for `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu` (glibc 2.35+), `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl` (static, no NVIDIA GPU backend) and `aarch64-apple-darwin`. Each holds `bin/`, `LICENSE`, and on Linux the systemd units. `SHA256SUMS` covers every file on the release page.
 
 ```bash
-VERSION=0.6.2
+VERSION=0.6.3
 TARGET=x86_64-unknown-linux-gnu
 curl -LO "https://github.com/chakib-belgaid/wattch/releases/download/v$VERSION/wattch-$VERSION-$TARGET.tar.gz"
 tar -xzf "wattch-$VERSION-$TARGET.tar.gz"
