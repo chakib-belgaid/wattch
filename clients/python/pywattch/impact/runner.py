@@ -821,8 +821,13 @@ class ImpactRunner:
         cwd: str | None = None,
         stdout: int | None = None,
         stderr: int | None = None,
+        on_target_boundary: Callable[[str], None] | None = None,
     ) -> ImpactRunResult:
-        """Run `command` inside an isolated leaf cgroup and return its `ImpactRecord`."""
+        """Run `command` inside an isolated leaf cgroup and return its `ImpactRecord`.
+
+        The optional callback runs inside the measured interval, after the
+        TARGET_SPAWN acknowledgement and before requesting TARGET_EXIT.
+        """
         if not command:
             raise ValueError("command must not be empty")
         rid = run_id or f"impact-{uuid.uuid4().hex[:12]}"
@@ -880,6 +885,8 @@ class ImpactRunner:
                         time.sleep(pre_s)
 
                     spawn_ns, spawn_os = stamp_ns("target-spawn", "TARGET_SPAWN")
+                    if on_target_boundary is not None:
+                        on_target_boundary("TARGET_SPAWN")
                     proc = subprocess.Popen(
                         list(command),
                         env=env,
@@ -889,6 +896,8 @@ class ImpactRunner:
                     )
                     proc.wait()
                     exit_code = int(proc.returncode or 0)
+                    if on_target_boundary is not None:
+                        on_target_boundary("TARGET_EXIT")
                     exit_ns, exit_os = stamp_ns("target-exit", "TARGET_EXIT")
 
                     post_t1: int | None = None
@@ -1032,6 +1041,8 @@ class ImpactRunner:
                             pre_batch.batch_sequence_no if pre_batch is not None else None
                         ),
                     )
+                    if on_target_boundary is not None:
+                        on_target_boundary("TARGET_SPAWN")
 
                     preexec: Callable[[], None] | None = None
                     if resolved_cg is not None:
@@ -1081,6 +1092,8 @@ class ImpactRunner:
                         proc.wait()
 
                     exit_code = int(proc.returncode or 0)
+                    if on_target_boundary is not None:
+                        on_target_boundary("TARGET_EXIT")
                     exit_batch = stamp(
                         "target-exit",
                         "TARGET_EXIT",
@@ -1311,13 +1324,25 @@ if hasattr(os, "sched_setaffinity"):
 wake_hz = float(sys.argv[1])
 duty_frac = float(sys.argv[2])
 duration_s = float(sys.argv[3])
+parent_pid = int(sys.argv[4]) if len(sys.argv) > 4 else None
+if parent_pid is not None:
+    # Validation prewarms the interpreter before capture. The parent sends
+    # an absolute deadline on the local monotonic clock at the target boundary.
+    print("ready", flush=True)
+    deadline = sys.stdin.readline()
+    if not deadline:
+        sys.exit(0)
+    delay = float(deadline) - time.monotonic()
+    if delay > 0:
+        time.sleep(delay)
+    print(time.monotonic(), flush=True)
 end_t = time.monotonic() + duration_s
 if wake_hz <= 0.0 and duty_frac <= 0.0:
-    while time.monotonic() < end_t:
+    while time.monotonic() < end_t and (parent_pid is None or os.getppid() == parent_pid):
         time.sleep(min(0.2, max(0.0, end_t - time.monotonic())))
 elif duty_frac >= 0.999:
     x = 1.0001
-    while time.monotonic() < end_t:
+    while time.monotonic() < end_t and (parent_pid is None or os.getppid() == parent_pid):
         for _ in range(10_000):
             x = math.sin(x) + 1.5
 else:
@@ -1325,7 +1350,7 @@ else:
     busy_s = period * max(0.0, min(0.99, duty_frac))
     sleep_s = max(0.0, period - busy_s)
     x = 1.0001
-    while True:
+    while parent_pid is None or os.getppid() == parent_pid:
         now = time.monotonic()
         if now >= end_t:
             break
@@ -1339,11 +1364,13 @@ else:
             break
         if sleep_s > 0.0:
             select.select([], [], [], min(sleep_s, rem))
+if parent_pid is not None:
+    print(time.monotonic(), flush=True)
 """
 
 
 def _spawn_calibration_workers(
-    n_workers: int, wake_hz: float, duty_frac: float, duration_s: float
+    n_workers: int, wake_hz: float, duty_frac: float, duration_s: float, *, controlled: bool = False
 ) -> list[subprocess.Popen[bytes]]:
     """Spawn calibration workers via posix_spawn (no fork() inside multithreaded client)."""
     procs: list[subprocess.Popen[bytes]] = []
@@ -1356,16 +1383,21 @@ def _spawn_calibration_workers(
         f"{duty_frac:.6f}",
         f"{duration_s:.6f}",
     ]
-    for _ in range(n_workers):
-        procs.append(
-            subprocess.Popen(
-                cmd,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                close_fds=True,
+    if controlled:
+        cmd.append(str(os.getpid()))
+    stream = subprocess.PIPE if controlled else subprocess.DEVNULL
+    try:
+        for _ in range(n_workers):
+            procs.append(
+                subprocess.Popen(
+                    cmd, stdin=stream, stdout=stream, stderr=subprocess.DEVNULL, close_fds=True
+                )
             )
-        )
+    except BaseException:
+        for proc in procs:
+            proc.kill()
+            proc.communicate()
+        raise
     return procs
 
 
